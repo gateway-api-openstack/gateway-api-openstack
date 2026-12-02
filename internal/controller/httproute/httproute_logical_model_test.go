@@ -78,11 +78,11 @@ func TestLogicalModelCannotEnableUnmappedNodePortBehavior(t *testing.T) {
 				}}},
 			}}
 		}},
-		{name: "modeled redirect", change: func(route *gatewayv1.HTTPRoute) {
+		{name: "request hostname redirect", change: func(route *gatewayv1.HTTPRoute) {
 			route.Spec.Rules[0].BackendRefs = nil
 			route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{
 				Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
-				RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname("redirect.example.test"))},
+				RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{},
 			}}
 		}},
 		{name: "unresolved backend", change: func(route *gatewayv1.HTTPRoute) {
@@ -102,7 +102,7 @@ func TestLogicalModelCannotEnableUnmappedNodePortBehavior(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = model.LowerHTTPForwarding(logical)
+			_, err = model.LowerHTTPRouting(logical)
 			var rejected *model.Diagnostic
 			if !errors.As(err, &rejected) {
 				t.Fatalf("unmapped logical model escaped NodePort lowering: %v", err)
@@ -161,13 +161,13 @@ func TestHTTPMappingRejectsLogicalTLSListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := model.LowerHTTPForwarding(logical); err != nil {
+	if _, err := model.LowerHTTPRouting(logical); err != nil {
 		t.Fatalf("HTTP baseline: %v", err)
 	}
 	// A resolved certificate is logical input, not a deployed TLS capability.
 	logical.Listeners[0].Protocol = gatewayv1.HTTPSProtocolType
 	logical.Listeners[0].TLS = &model.ListenerTLS{}
-	_, err = model.LowerHTTPForwarding(logical)
+	_, err = model.LowerHTTPRouting(logical)
 	var rejected *model.Diagnostic
 	if !errors.As(err, &rejected) {
 		t.Fatalf("TLS listener escaped HTTP lowering: %v", err)

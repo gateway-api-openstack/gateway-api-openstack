@@ -58,9 +58,13 @@ type Redirect struct {
 	StatusCode int
 }
 
-func compileFilters(rule gatewayv1.HTTPRouteRule) ([]Filter, []Diagnostic) {
+// CompileFilters normalizes rule filters and reports invalid combinations.
+// Logical compilation and runtime admission share this validation, while the
+// caller separately checks whether the data plane can implement the actions.
+func CompileFilters(rule gatewayv1.HTTPRouteRule) ([]Filter, []Diagnostic) {
 	var result []Filter
 	var diagnostics []Diagnostic
+	var conflicts []Diagnostic
 	seen := make(map[gatewayv1.HTTPRouteFilterType]bool, len(rule.Filters))
 	for _, filter := range rule.Filters {
 		compiled := Filter{Type: filter.Type}
@@ -81,20 +85,20 @@ func compileFilters(rule gatewayv1.HTTPRouteRule) ([]Filter, []Diagnostic) {
 			diagnostics = append(diagnostics, *diagnostic)
 		}
 		if seen[filter.Type] && (filter.Type == gatewayv1.HTTPRouteFilterRequestHeaderModifier || filter.Type == gatewayv1.HTTPRouteFilterRequestRedirect) {
-			diagnostics = append(diagnostics, *incompatibleFilters("a Core HTTPRoute filter cannot be repeated"))
+			conflicts = append(conflicts, *incompatibleFilters("a Core HTTPRoute filter cannot be repeated"))
 		}
 		seen[filter.Type] = true
 		result = append(result, compiled)
 	}
 	if seen[gatewayv1.HTTPRouteFilterRequestRedirect] {
 		if seen[gatewayv1.HTTPRouteFilterURLRewrite] {
-			diagnostics = append(diagnostics, *incompatibleFilters("RequestRedirect and URLRewrite cannot be combined"))
+			conflicts = append(conflicts, *incompatibleFilters("RequestRedirect and URLRewrite cannot be combined"))
 		}
 		if len(rule.BackendRefs) != 0 {
-			diagnostics = append(diagnostics, *incompatibleFilters("RequestRedirect cannot be combined with backendRefs"))
+			conflicts = append(conflicts, *incompatibleFilters("RequestRedirect cannot be combined with backendRefs"))
 		}
 	}
-	return result, diagnostics
+	return result, append(conflicts, diagnostics...)
 }
 
 func compileRequestHeaders(input *gatewayv1.HTTPHeaderFilter) (*RequestHeaders, *Diagnostic) {
