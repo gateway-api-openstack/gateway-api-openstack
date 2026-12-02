@@ -88,6 +88,7 @@ Select subsequent coverage by the boundary being changed:
 | Referenced security or address handling | Add the relevant existing group settings or explicitly approved Floating IP scenarios. Rule repair and quota faults still need a separate reviewed test mechanism. |
 | Direct endpoint forwarding | Select Endpoint mode and `scenarios.endpointBackends` after approving the Pod network path. Verify ClusterIP, headless, and manually managed EndpointSlice backends. |
 | Listener and reference handling | Add `scenarios.httpRouting` for shared-port listeners, same-Gateway parent changes, invalid listener isolation, and Service ReferenceGrant transitions. |
+| Fixed-hostname redirects | Add `scenarios.httpRedirect` with Octavia API version 2.9 or later to verify 301 and 302, retained path and query, pool-free ownership, and restoration of forwarding on the same Gateway. |
 | Certificate ownership | Use a separate design experiment to prove safe Barbican creation and discovery. The E2E runner does not publish certificates. |
 | A new listener, route, reference, HTTP action, or TLS behavior | Add a reusable E2E scenario with the implementation. Verify requests, status, input changes, affected existing traffic, and cleanup, then run the applicable upstream tests. |
 
@@ -102,8 +103,9 @@ Keep at most one test load balancer active unless a case, such as simultaneous t
 Retain failed runs for the documented recovery procedure rather than starting overlapping tests.
 The shared-project restrictions below also apply during Phase 5 development.
 
-Floating IP faults, broader failure injection, topology isolation, and the recurring Cluster and Local profiles remain Phase 4 completion work.
-Their absence does not block independent local work, but remains an explicit evidence gap for the affected behavior.
+Earlier development runs covered owned Floating IP detachment and replacement and Local and Cluster member transitions, as recorded in the [compatibility evidence](providers/compatibility.md).
+Broader failure injection, actual Node lifecycle, simultaneous topology isolation, and recurring validation remain Phase 4 completion work.
+These gaps do not block independent local implementation.
 After individual features pass, verify their combinations and follow the [conformance guide](testing-conformance.md#prepare-the-suite) for the full profile.
 
 ## Prepare one configuration file
@@ -291,6 +293,19 @@ It restores the original Route before later recovery checks and includes tempora
 It checks that unauthorized requests stop forwarding, without claiming the required HTTP 500 response is implemented.
 Approve the additional L7 resource changes even though the scenario adds no load balancer.
 
+### Exercise fixed-hostname redirects
+
+Set `scenarios.httpRedirect: true`, both Kubernetes cluster identity fields, and `openstack.microversion: "2.9"` or a later supported version.
+Keep any higher version required by the class configuration.
+The scenario changes the existing Route from forwarding to a 301 redirect, changes the target hostname and response to 302, and restores forwarding.
+It verifies `Location`, escaped path and query preservation, unchanged Gateway infrastructure, and the absence of pools, members, and health monitors during redirect operation.
+The client never follows the redirect or connects to the target hostname.
+Normal finalization checks cover removal of the graph.
+
+This scenario creates no additional load balancer, but recreates the forwarding backend resources when restoring the Route.
+Approve that resource lifecycle before execution.
+It covers hostname replacement on HTTP listeners, not explicit scheme or port replacement, HTTPS termination, or precedence between concurrent forwarding and redirect rules.
+
 ### Exercise direct Endpoint backends
 
 Use the existing configuration with these fields:
@@ -462,6 +477,36 @@ The optional network scenarios inject only the approved owned-FIP detachment or 
 The runner does not inject quota, timeout, rate limiting, Octavia failure, blocked finalization, or referenced-security rule faults.
 Keep those rows `Not run` unless a separate, reviewed mechanism exercises them in a dedicated project.
 Unit, adapter, or envtest coverage does not turn an OpenStack E2E row into a pass.
+
+## Operator-driven validation
+
+The following procedures cover the remaining Phase 4 checks without adding a general fault injector to the runner.
+They are separate manual validations and do not change the runner's `Not run` results.
+Use an operator-controlled installation and fixtures at the recorded revision, with the same exact project, controller, cluster, Gateway, and Route identities used by the ownership audit.
+Do not assume the automatic runner can pause or resume around these operations.
+
+Before each case, record the resource identities, active audit, status, traffic result, and relevant API counters privately.
+Approve the specific fault, its restoration step, and any additional resources.
+Inject one fault at a time and compare unchanged resources by identity, not by name alone.
+After restoring the fault, verify traffic and status recovery, perform normal Kubernetes deletion, and require an empty owned inventory before removing the installation.
+Retain the controller and bindings if finalization remains blocked.
+
+| Case | Controlled operation | Required observations and restoration |
+| --- | --- | --- |
+| Node readiness | On an approved worker in a dedicated test cluster, stop its kubelet long enough for real readiness loss. Keep a second worker available. | In Local NodePort mode, remove only the ineligible member, preserve the surviving member and parent IDs, and retain reachable traffic. Restart the kubelet and verify readiness and member restoration. Pod scaling alone does not cover this case. |
+| Worker replacement | Ask the cluster operator to replace one approved worker through its existing lifecycle manager. This requires separate VM creation and deletion approval. | Observe the old Node and member disappearing and the new eligible Node joining. Preserve the other worker and Gateway resources. Restore the intended worker count before cleanup. |
+| Simultaneous topologies | Use two approved, existing class topologies and allow at most two test load balancers. Create both Gateways concurrently. | Verify each graph uses its own topology and traffic path. Update and delete one while checking the other's traffic and resource IDs, then remove the second. Do not create networks or modify shared security groups. |
+| Owned child deletion | Stop only the test controller. Verify the child's full ownership and parent relationship, then delete one owned L7 rule or member. | Restart the controller and require recreation of only the missing child, unchanged sibling and parent IDs, restored traffic, and successful finalization. |
+| Blocked finalization | In a dedicated environment, make an endpoint fault mechanism return an error for DELETE of one verified test-owned resource. Delete its Gateway normally. | Keep finalizers and bindings, publish stable diagnostics, and bound retries. Remove the fault and verify graph absence before finalizer removal. Never remove a finalizer manually. |
+| API timeout and rate limiting | Scope an endpoint fault mechanism to the test controller's requests. Delay a selected response beyond its configured timeout or return HTTP 429 with `Retry-After`. | Measure retries and request spacing without load generation. An uncertain create must recover through ownership discovery. Restore normal responses and verify convergence without duplicate owned resources. Record these as injected API failures, not proof of a real cloud overload. |
+| Quota failure | In a dedicated project, have the operator temporarily restrict only the relevant quota while retaining a cleanup path. Attempt one owned resource creation. | Verify the redacted quota condition and slow recovery retries. Restore the quota and observe convergence. Do not exhaust a shared project's quota by allocating resources. |
+| Octavia failure | Use an operator-approved fault against only the test load balancer in an isolated deployment, or an endpoint mechanism returning a recorded failed resource state. | Verify the classified failure, stable diagnostics, and retained cleanup responsibility. Restore the service or response and follow the documented recovery outcome. Distinguish actual Octavia failure evidence from an injected status response. |
+| Referenced security repair | Use a dedicated test security group whose approved rule can be changed by the operator. Keep existing worker associations intact. | Verify the controller reports the missing prerequisite without writing security rules. Restore the approved rule and require traffic recovery without changing group IDs or foreign associations. |
+| Gateway API bundle mismatch | In a dedicated test cluster, save the CRD metadata and change one bundle-version annotation to a mismatching value. | Require `SupportedVersion=False`, no provisioning or repair, and working finalization. Restore the annotation and verify recovery. This checks mismatch handling, not a real upgrade to another supported bundle. |
+
+Where an endpoint fault mechanism or dedicated infrastructure is unavailable, leave the case unrun.
+Do not install a fault mechanism on a shared OpenStack service or weaken TLS verification to redirect its clients.
+Recurring Cluster and Local validation uses the existing scheduled runner in an approved dedicated environment and retains normal leak checks.
 
 ## Audit and evidence limits
 
