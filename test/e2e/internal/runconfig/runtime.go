@@ -38,6 +38,7 @@ const maximumRuntimeBytes = 1 << 20
 // Runtime is the validated, non-secret configuration passed to the live test process.
 type Runtime struct {
 	HTTPRouting                  bool                                `json:"httpRouting,omitempty"`
+	HTTPRedirect                 bool                                `json:"httpRedirect,omitempty"`
 	EndpointBackends             bool                                `json:"endpointBackends,omitempty"`
 	BackendMemberMode            configv1alpha1.MemberMode           `json:"backendMemberMode,omitempty"`
 	FormatVersion                string                              `json:"formatVersion"`
@@ -134,6 +135,9 @@ func (c Runtime) validateNetworkScenarios() error {
 	}
 	if len(c.Project.FrontendSecurityGroupIDs) > 0 && version < 29 {
 		return fmt.Errorf("referenced frontend security groups require openstack.microversion 2.29 or later")
+	}
+	if c.HTTPRedirect && version < 9 {
+		return fmt.Errorf("scenarios.httpRedirect requires openstack.microversion 2.9 or later")
 	}
 	for _, ids := range [][]string{c.Project.FrontendSecurityGroupIDs, c.Project.BackendSecurityGroupIDs} {
 		seen := make(map[string]struct{}, len(ids))
