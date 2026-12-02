@@ -93,6 +93,10 @@ Configure VIP and member placement in the OpenStackGatewayClassConfig in `exampl
 Replace its synthetic subnet IDs with existing resources in the controller project.
 The [class configuration reference](reference/class-configuration.md#fields-and-defaults) covers Floating IP selection, health settings, and optional placement.
 
+For fixed-hostname redirects, set `--octavia-microversion=2.9` or a later supported version in the controller Deployment arguments before installation.
+The default version 2.5 supports the existing forwarding profile but rejects redirect Routes.
+Keep any higher version required by the class configuration.
+
 Build and push an image from the exact source revision you are deploying, then edit the image override in `config/default/kustomization.yaml`.
 The image reference in the repository uses `example.invalid` and is intentionally unusable, so it cannot be mistaken for a published release.
 

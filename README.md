@@ -37,7 +37,7 @@ The controller uses Gateway API v1.6.1 Standard Channel and supports:
 
 - Multiple HTTP listeners, grouped by protocol and port in Octavia, with valid listeners preserved when a sibling is rejected
 - One selected HTTPRoute per Gateway, with multiple parent Gateways and listener attachments
-- One rule and backend Service, with multiple matches, exact or wildcard hostnames, Exact or PathPrefix paths, and exact headers
+- One rule forwarding to a backend Service or redirecting to a fixed hostname, with multiple matches, exact or wildcard hostnames, Exact or PathPrefix paths, and exact headers
 - Namespace-based Route attachment and ReferenceGrant-authorized Service references
 - Eligible worker NodePort members with Local or Cluster traffic policy
 - An opt-in IPv4 Endpoint mode for ClusterIP, headless, and NodePort Services, pending live network validation
@@ -50,7 +50,8 @@ The controller uses Gateway API v1.6.1 Standard Channel and supports:
 The [class configuration reference](docs/reference/class-configuration.md) describes member modes and their network prerequisites.
 Concurrent routes and multiple rules remain disabled until the required backend error responses and action ordering can be represented safely.
 TLS Secret references are observed and validated, but certificate publication and HTTPS programming remain unimplemented.
-Weighted backends and HTTP filters also remain unimplemented in the deployed path.
+Fixed-hostname redirects support 301 and 302 on HTTP listeners with Octavia API version 2.9 or later and still need live traffic validation.
+Weighted backends, request header modification, and redirects that retain the request hostname remain unimplemented in the deployed path.
 OVN, non-HTTP Route kinds, existing resource adoption, and proxy data planes are outside the current product scope.
 
 ## Development status
