@@ -52,6 +52,12 @@ var (
 	_ audit.Scanner       = (*Provider)(nil)
 )
 
+// SupportsHTTPRedirects reports the configured API prerequisite, not live
+// verification or conformance evidence.
+func (p *Provider) SupportsHTTPRedirects() bool {
+	return p.graph.SupportsHTTPRedirects()
+}
+
 // ReconcileGatewayGraph reconciles one complete, validated Gateway graph.
 func (p *Provider) ReconcileGatewayGraph(ctx context.Context, spec cloud.GatewayGraphSpec) (cloud.GatewayGraphResult, error) {
 	return p.graph.ReconcileGatewayGraph(ctx, spec)

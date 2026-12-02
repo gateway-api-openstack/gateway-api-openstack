@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -35,6 +36,7 @@ type routeErrorKind string
 
 const (
 	routeErrorUnsupported         routeErrorKind = "Unsupported"
+	routeErrorIncompatibleFilters routeErrorKind = "IncompatibleFilters"
 	routeErrorInvalidKind         routeErrorKind = "InvalidKind"
 	routeErrorRefNotPermitted     routeErrorKind = "RefNotPermitted"
 	routeErrorUnsupportedProtocol routeErrorKind = "UnsupportedProtocol"
@@ -78,6 +80,9 @@ func validateRouteStructure(route *gatewayv1.HTTPRoute) error {
 				return newRouteBuildError(routeErrorUnsupported, "%s", err)
 			}
 		}
+		if isRedirectRule(rule) {
+			continue
+		}
 		if len(rule.BackendRefs) != 1 {
 			return newRouteBuildError(routeErrorUnsupported, "exactly one backendRef per rule is supported")
 		}
@@ -111,7 +116,8 @@ func (r *Reconciler) buildRouteModelWithReader(
 	if err != nil {
 		return cloud.RouteSpec{}, err
 	}
-	return r.buildValidatedRouteModel(ctx, reader, route, gateway, inputs)
+	desired, err := r.buildValidatedRouteModels(ctx, reader, []*gatewayv1.HTTPRoute{route}, gateway, inputs)
+	return routeModelResult(desired, route.UID, err)
 }
 
 func (r *Reconciler) buildRouteModelFromInputs(
@@ -121,104 +127,162 @@ func (r *Reconciler) buildRouteModelFromInputs(
 	gateway *gatewayv1.Gateway,
 	inputs *routeModelInputs,
 ) (cloud.RouteSpec, error) {
-	if err := validateRouteStructure(route); err != nil {
-		return cloud.RouteSpec{}, err
-	}
-	return r.buildValidatedRouteModel(ctx, reader, route, gateway, inputs)
+	desired, err := r.buildRouteModelsFromInputs(ctx, reader, []*gatewayv1.HTTPRoute{route}, gateway, inputs)
+	return routeModelResult(desired, route.UID, err)
 }
 
-// buildValidatedRouteModel lowers an admitted route using one observed input set.
-// Reader-based callers validate before collecting backend objects; callers with
-// existing inputs validate at their entry point without repeating that work here.
-func (r *Reconciler) buildValidatedRouteModel(
-	ctx context.Context,
-	reader client.Reader,
-	route *gatewayv1.HTTPRoute,
-	gateway *gatewayv1.Gateway,
-	inputs *routeModelInputs,
-) (cloud.RouteSpec, error) {
-	topology, err := controller.StoredGatewayTopology(r.Config, gateway)
+func routeModelResult(models map[types.UID]cloud.RouteSpec, uid types.UID, err error) (cloud.RouteSpec, error) {
 	if err != nil {
 		return cloud.RouteSpec{}, err
 	}
+	desired, found := models[uid]
+	if !found {
+		return cloud.RouteSpec{}, errHTTPRouteChanged
+	}
+	return desired, nil
+}
+
+func (r *Reconciler) buildRouteModelsFromInputs(
+	ctx context.Context,
+	reader client.Reader,
+	routes []*gatewayv1.HTTPRoute,
+	gateway *gatewayv1.Gateway,
+	inputs *routeModelInputs,
+) (map[types.UID]cloud.RouteSpec, error) {
+	for _, route := range routes {
+		if err := validateRouteStructure(route); err != nil {
+			return nil, &cloud.GraphError{Identity: controller.RouteIdentity(r.Config, gateway, route), Err: err}
+		}
+	}
+	return r.buildValidatedRouteModels(ctx, reader, routes, gateway, inputs)
+}
+
+// buildValidatedRouteModels lowers the complete admitted set before selecting
+// members. All Routes share match order and a single observation of the Nodes.
+// The caller validates rule structure before collecting or using backend inputs.
+func (r *Reconciler) buildValidatedRouteModels(
+	ctx context.Context,
+	reader client.Reader,
+	routes []*gatewayv1.HTTPRoute,
+	gateway *gatewayv1.Gateway,
+	inputs *routeModelInputs,
+) (map[types.UID]cloud.RouteSpec, error) {
+	for _, route := range routes {
+		if err := r.validateRouteCapabilities(route); err != nil {
+			return nil, &cloud.GraphError{Identity: controller.RouteIdentity(r.Config, gateway, route), Err: err}
+		}
+	}
+	topology, err := controller.StoredGatewayTopology(r.Config, gateway)
+	if err != nil {
+		return nil, err
+	}
 	mode := topology.Topology.MemberMode
-	for _, rule := range route.Spec.Rules {
-		reference := rule.BackendRefs[0].BackendObjectReference
-		key, _ := model.BackendServiceReference(route.Namespace, reference)
-		if !model.BackendReferenceAllowed(route.Namespace, key, inputs.input.ReferenceGrants) {
-			return cloud.RouteSpec{}, newRouteBuildError(routeErrorRefNotPermitted, "backend Service %s is not permitted by a ReferenceGrant", key)
+	identities := make(map[types.UID]cloud.Identity, len(routes))
+	for _, route := range routes {
+		identity := controller.RouteIdentity(r.Config, gateway, route)
+		if err := validateRouteBackendInputs(route, mode, inputs); err != nil {
+			return nil, &cloud.GraphError{Identity: identity, Err: err}
 		}
-		service := inputs.service(key)
-		if service == nil {
-			return cloud.RouteSpec{}, fmt.Errorf("get backend Service: %w", apierrors.NewNotFound(corev1.Resource("services"), key.Name))
-		}
-		if err := validateBackendServicePort(service, *reference.Port, mode); err != nil {
-			return cloud.RouteSpec{}, err
-		}
+		identities[route.UID] = identity
 	}
 
-	// The runtime caller selects at most one Route per Gateway. Keep this
-	// admission boundary separate from the complete physical mapping, which
-	// also supports several Routes and interleaved rule priorities.
-	logical := inputs.selectedRoute(route)
+	logical, err := inputs.admittedRoutes(routes)
+	if err != nil {
+		return nil, err
+	}
 	forwarding, err := model.LowerHTTPRouting(logical)
 	if err != nil {
-		return cloud.RouteSpec{}, newRouteBuildError(routeErrorUnsupported, "%s", err)
+		rejection := newRouteBuildError(routeErrorUnsupported, "%s", err)
+		if len(routes) == 1 {
+			return nil, &cloud.GraphError{Identity: identities[routes[0].UID], Err: rejection}
+		}
+		return nil, rejection
 	}
-	if len(forwarding.Routes) != 1 {
+	if len(forwarding.Routes) != len(routes) {
 		for _, candidate := range logical.Routes {
 			for _, parent := range candidate.Parents {
 				if len(parent.Diagnostics) != 0 {
-					return cloud.RouteSpec{}, routeAttachmentError(parent.Diagnostics[0])
+					return nil, &cloud.GraphError{Identity: identities[candidate.Source.UID], Err: routeAttachmentError(parent.Diagnostics[0])}
 				}
 			}
 		}
-		return cloud.RouteSpec{}, newRouteBuildError(routeErrorNotAllowed, "no listener accepts this HTTPRoute")
+		return nil, newRouteBuildError(routeErrorNotAllowed, "no listener accepts this HTTPRoute")
 	}
-	desired := cloud.RouteSpec{
-		Identity: controller.RouteIdentity(r.Config, gateway, route),
-		GatewayRequirements: cloud.GatewayRequirements{
-			Provider:          "amphora",
-			VIPSubnetID:       topology.Topology.VIPSubnetID,
-			ExternalNetworkID: topology.Topology.ExternalNetworkID,
-			FlavorID:          topology.Topology.FlavorID, AvailabilityZone: topology.Topology.AvailabilityZone,
-			VIPSecurityGroupIDs: slices.Clone(topology.Topology.VIPSecurityGroupIDs),
-		},
-		MemberMode:              mode,
-		MemberSubnetID:          topology.Topology.MemberSubnetID,
-		BackendSecurityGroupIDs: slices.Clone(topology.Topology.BackendSecurityGroupIDs),
-		HealthMonitor:           topology.HealthMonitor,
-	}
+	result := make(map[types.UID]cloud.RouteSpec, len(routes))
 	var nodes *corev1.NodeList
-	for _, rule := range forwarding.Routes[0].Rules {
-		service := inputs.service(rule.Backend.Service)
-		lowered := rule.Spec
-		if mode == cloud.MemberModeEndpoint {
-			lowered.Members, err = endpointMembers(service, rule.Backend.Endpoints)
-		} else {
-			localNodes, nodeErr := readyBackendNodes(service, rule.Backend.Port, inputs.endpointSlices(rule.Backend.Service))
-			if nodeErr != nil {
-				return cloud.RouteSpec{}, nodeErr
+	for _, route := range forwarding.Routes {
+		desired := cloud.RouteSpec{
+			Identity: identities[route.Source.UID],
+			GatewayRequirements: cloud.GatewayRequirements{
+				Provider:          "amphora",
+				VIPSubnetID:       topology.Topology.VIPSubnetID,
+				ExternalNetworkID: topology.Topology.ExternalNetworkID,
+				FlavorID:          topology.Topology.FlavorID, AvailabilityZone: topology.Topology.AvailabilityZone,
+				VIPSecurityGroupIDs: slices.Clone(topology.Topology.VIPSecurityGroupIDs),
+			},
+			MemberMode:     mode,
+			MemberSubnetID: topology.Topology.MemberSubnetID,
+			HealthMonitor:  topology.HealthMonitor,
+		}
+		for _, rule := range route.Rules {
+			lowered := rule.Spec
+			if rule.Backend == nil {
+				desired.Rules = append(desired.Rules, lowered)
+				continue
 			}
-			if nodes == nil {
-				nodes = &corev1.NodeList{}
-				if err := reader.List(ctx, nodes); err != nil {
-					return cloud.RouteSpec{}, fmt.Errorf("list backend Nodes: %w", err)
+			desired.BackendSecurityGroupIDs = slices.Clone(topology.Topology.BackendSecurityGroupIDs)
+			service := inputs.service(rule.Backend.Service)
+			if mode == cloud.MemberModeEndpoint {
+				lowered.Members, err = endpointMembers(service, rule.Backend.Endpoints)
+			} else {
+				localNodes, nodeErr := readyBackendNodes(service, rule.Backend.Port, inputs.endpointSlices(rule.Backend.Service))
+				if nodeErr != nil {
+					return nil, &cloud.GraphError{Identity: desired.Identity, Err: nodeErr}
 				}
+				if nodes == nil {
+					nodes = &corev1.NodeList{}
+					if err := reader.List(ctx, nodes); err != nil {
+						return nil, fmt.Errorf("list backend Nodes: %w", err)
+					}
+				}
+				lowered.Members, err = nodePortMembersForNodes(service, rule.Backend.Port.NodePort, topology.NodeAddressType, localNodes, nodes.Items)
 			}
-			lowered.Members, err = nodePortMembersForNodes(service, rule.Backend.Port.NodePort, topology.NodeAddressType, localNodes, nodes.Items)
+			if err != nil {
+				return nil, &cloud.GraphError{Identity: desired.Identity, Err: err}
+			}
+			desired.Rules = append(desired.Rules, lowered)
 		}
-		if err != nil {
-			return cloud.RouteSpec{}, err
-		}
-		desired.Rules = append(desired.Rules, lowered)
+		result[route.Source.UID] = desired
 	}
-	return desired, nil
+	return result, nil
+}
+
+func validateRouteBackendInputs(route *gatewayv1.HTTPRoute, mode cloud.MemberMode, inputs *routeModelInputs) error {
+	for _, rule := range route.Spec.Rules {
+		if isRedirectRule(rule) {
+			continue
+		}
+		reference := rule.BackendRefs[0].BackendObjectReference
+		key, _ := model.BackendServiceReference(route.Namespace, reference)
+		if !model.BackendReferenceAllowed(route.Namespace, key, inputs.input.ReferenceGrants) {
+			return newRouteBuildError(routeErrorRefNotPermitted, "backend Service %s is not permitted by a ReferenceGrant", key)
+		}
+		service := inputs.service(key)
+		if service == nil {
+			return fmt.Errorf("get backend Service: %w", apierrors.NewNotFound(corev1.Resource("services"), key.Name))
+		}
+		if err := validateBackendServicePort(service, *reference.Port, mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func routeAttachmentError(diagnostic model.Diagnostic) error {
 	kind := routeErrorNotAllowed
 	switch diagnostic.Reason {
+	case string(gatewayv1.RouteReasonIncompatibleFilters):
+		kind = routeErrorIncompatibleFilters
 	case string(gatewayv1.RouteReasonUnsupportedValue):
 		kind = routeErrorUnsupported
 	case string(gatewayv1.RouteReasonNoMatchingParent):

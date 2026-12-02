@@ -257,6 +257,7 @@ type auditCandidate struct {
 	tags               []string
 	description        string
 	portID             string
+	policyAction       string
 	redirectPoolID     string
 	reportedParents    map[string]struct{}
 	observedParents    map[string]struct{}
@@ -278,7 +279,7 @@ func (s auditCandidateSet) add(candidate auditCandidate) {
 	if existing.projectID != candidate.projectID || existing.tenantID != candidate.tenantID ||
 		existing.provider != candidate.provider || !slices.Equal(existing.tags, candidate.tags) ||
 		existing.description != candidate.description || existing.portID != candidate.portID ||
-		existing.redirectPoolID != candidate.redirectPoolID {
+		existing.policyAction != candidate.policyAction || existing.redirectPoolID != candidate.redirectPoolID {
 		existing.observationChanged = true
 	}
 	if existing.provisioningStatus != candidate.provisioningStatus {
@@ -438,6 +439,7 @@ func (p *Scanner) collectAuditPolicies(
 			service: auditServiceOctavia, resourceType: auditTypeL7Policy,
 			id: item.ID, projectID: item.ProjectID,
 			provisioningStatus: item.ProvisioningStatus, tags: item.Tags,
+			policyAction:    item.Action,
 			redirectPoolID:  item.RedirectPoolID,
 			reportedParents: singletonStringSet(item.ListenerID),
 			observedParents: singletonStringSetIf(descendant, item.ListenerID),

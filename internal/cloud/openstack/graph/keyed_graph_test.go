@@ -216,10 +216,17 @@ func TestHostnamePredicatesIgnorePortAndPreserveWildcardBoundary(t *testing.T) {
 
 func convergeKeyedGraph(t *testing.T, server *keyedGraphServer, spec cloud.GatewayGraphSpec) {
 	t.Helper()
+	convergeKeyedGraphAtVersion(t, server, spec, "")
+}
+
+func convergeKeyedGraphAtVersion(t *testing.T, server *keyedGraphServer, spec cloud.GatewayGraphSpec, microversion string) {
+	t.Helper()
 	for range 160 {
 		before := server.mutations
 		// Reconstruct the provider on every pass to exercise durable discovery.
-		provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{})
+		client := safetyServiceClient(server)
+		client.Microversion = microversion
+		provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 		result, err := provider.ReconcileGatewayGraph(context.Background(), spec)
 		if err != nil {
 			t.Fatal(err)
@@ -316,6 +323,13 @@ func (s *keyedGraphServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mutations++
 	if r.Method == http.MethodDelete {
+		if kind == "pools" {
+			for _, policy := range s.items["l7policies"] {
+				if policy["redirect_pool_id"] == id {
+					s.t.Fatal("deleted a pool still referenced by a policy")
+				}
+			}
+		}
 		item := collection[id]
 		delete(collection, id)
 		if kind == "l7policies" && item != nil {

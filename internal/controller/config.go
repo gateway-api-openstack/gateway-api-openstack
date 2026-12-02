@@ -47,6 +47,10 @@ type Config struct {
 	ClusterID string
 	// OpenStackResyncInterval controls periodic observation after convergence.
 	OpenStackResyncInterval time.Duration
+	// SupportsHTTPRedirects records whether the configured Octavia API version
+	// provides redirect prefixes and status codes. Class resolution separately
+	// verifies that the server advertises that version.
+	SupportsHTTPRedirects bool
 }
 
 // Validate rejects configuration that could make ownership ambiguous.

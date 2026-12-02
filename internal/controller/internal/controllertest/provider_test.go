@@ -70,7 +70,10 @@ func TestReadyGraphResponseIncludesEveryRequestedComponent(t *testing.T) {
 		Identity: cloud.Identity{GatewayUID: "gateway-uid"},
 		Gateway:  cloud.GatewayGraphNode{Disposition: cloud.GraphEnsure, Spec: cloud.GatewaySpec{Listeners: []cloud.ListenerSpec{{Key: first}, {Key: second}}}},
 		Routes: []cloud.RouteGraphNode{
-			{Disposition: cloud.GraphEnsure, Spec: cloud.RouteSpec{Identity: ensured, Rules: []cloud.RouteRuleSpec{{Index: 2}, {Index: 5}}}},
+			{Disposition: cloud.GraphEnsure, Spec: cloud.RouteSpec{Identity: ensured, Rules: []cloud.RouteRuleSpec{
+				{Index: 2},
+				{Index: 5, Matches: []cloud.RouteMatchSpec{{Redirect: &cloud.HTTPRedirect{Prefix: "https://redirect.example.test", StatusCode: 302}}}},
+			}}},
 			{Disposition: cloud.GraphDelete, Spec: cloud.RouteSpec{Identity: deleted}},
 			{Disposition: cloud.GraphPreserve, Spec: cloud.RouteSpec{Identity: preserved}},
 		},
@@ -93,6 +96,9 @@ func TestReadyGraphResponseIncludesEveryRequestedComponent(t *testing.T) {
 	rules := result.Routes[0].Result.State.Rules
 	if len(rules) != 2 || rules[0].Index != 2 || rules[1].Index != 5 || len(result.Routes[1].Result.State.Rules) != 0 || len(result.Routes[2].Result.State.Rules) != 0 {
 		t.Fatalf("route results lost rule indexes or invented deleted/preserved IDs: %#v", result.Routes)
+	}
+	if rules[0].PoolID == "" || rules[1].PoolID != "" {
+		t.Fatalf("ready response must give only the forwarding rule a pool: %#v", rules)
 	}
 	result.Gateway.State.Listeners[0].Key.Port = 1234
 	result.Routes[0].Result.State.Rules[0].Index = 42

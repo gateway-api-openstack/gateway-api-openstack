@@ -132,7 +132,7 @@ func (r *Reconciler) prepareRouteGraphBinding(ctx context.Context, route *gatewa
 		bound.disposition == routeValidationReady && !routeProgrammedCheckpointNeeded(r.Config, snapshot.route, snapshot.gateway) {
 		return routeBindingReady, nil
 	}
-	snapshot, err = r.completeRouteValidationSnapshot(ctx, snapshot, parent, routeSnapshotForEnsure, nil)
+	snapshot, err = r.completeRouteValidationSnapshot(ctx, snapshot, parent, routeSnapshotForEnsure)
 	if err != nil {
 		return routeBindingUnknown, err
 	}

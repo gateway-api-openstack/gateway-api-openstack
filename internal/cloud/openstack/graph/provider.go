@@ -33,6 +33,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/octavia"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/topology"
 	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 )
 
 const (
@@ -73,12 +74,13 @@ type ProviderConfig struct {
 
 // Provider owns the OpenStack resource graph for managed Gateway API objects.
 type Provider struct {
-	projectID        string
-	neutron          *neutron.Service
-	octavia          *octavia.Service
-	topology         *topology.Resolver
-	operationTimeout time.Duration
-	pollInterval     time.Duration
+	projectID          string
+	neutron            *neutron.Service
+	octavia            *octavia.Service
+	topology           *topology.Resolver
+	operationTimeout   time.Duration
+	pollInterval       time.Duration
+	redirectsSupported bool
 }
 
 // NewProvider creates an OpenStack provider. The clients are expected to have
@@ -90,17 +92,30 @@ func NewProvider(clients ServiceClients, cfg ProviderConfig) *Provider {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 2 * time.Second
 	}
+	redirectsSupported := false
+	if clients.LoadBalancer != nil {
+		major, minor, err := utils.ParseMicroversion(clients.LoadBalancer.Microversion)
+		redirectsSupported = err == nil && major == 2 && minor >= 9
+	}
 	return &Provider{
-		projectID:        clients.ProjectID,
-		neutron:          neutron.NewService(clients.Network),
-		octavia:          octavia.NewService(clients.LoadBalancer),
-		topology:         topology.NewResolver(clients, cfg.OperationTimeout),
-		operationTimeout: cfg.OperationTimeout,
-		pollInterval:     cfg.PollInterval,
+		projectID:          clients.ProjectID,
+		neutron:            neutron.NewService(clients.Network),
+		octavia:            octavia.NewService(clients.LoadBalancer),
+		topology:           topology.NewResolver(clients, cfg.OperationTimeout),
+		operationTimeout:   cfg.OperationTimeout,
+		pollInterval:       cfg.PollInterval,
+		redirectsSupported: redirectsSupported,
 	}
 }
 
 var _ cloud.GraphProvider = (*Provider)(nil)
+
+// SupportsHTTPRedirects reports whether the configured Octavia version includes
+// redirect response codes. Topology discovery verifies server support separately.
+// This prerequisite does not establish Gateway API conformance or live evidence.
+func (p *Provider) SupportsHTTPRedirects() bool {
+	return p.redirectsSupported
+}
 
 func (p *Provider) identity(resourceIdentity cloud.Identity) (Identity, error) {
 	if strings.TrimSpace(p.projectID) == "" {
