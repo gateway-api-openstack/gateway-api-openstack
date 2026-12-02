@@ -88,11 +88,34 @@ Required behavior refers to this project's direct Amphora Core target, while con
 | Redirects using request fields | Required extension. | Preserve the request hostname when no replacement is supplied, and retain unchanged path and query components. Extend the existing redirect behavior, including listener-port derivation, rather than adding a second fixed-host redirect feature. |
 | Weighted backend and error selection | Required behavior, mapping and API shape conditional. | Preserve Service weights and the invalid share that must return 500. Evaluate existing member weights first, using a documented precision bound and endpoint lifecycle cases. If they are insufficient, review selection among backend groups and error outcomes together. |
 | SNI certificate selection | Mapping gap, extension to verify. | Preserve each logical listener's hostname-to-certificate association when several HTTPS listeners share a port. Verify overlapping SANs and exact and wildcard precedence before proposing explicit SNI selectors. |
-| L7 expression limits | Conditional extension. | Establish concrete Gateway API inputs that cannot be represented within current key/value and rule-count limits. Change only the API, storage, and driver limits needed by those proofs, including encoded or escaped length. |
+| L7 expression limits | Mapping gaps proven, extension shape conditional. | The shared-mapping tests below establish length failures for valid Gateway API paths, headers, and hostnames. Review a correct alternative representation or the needed API and storage extension. Core predicate counts do not currently require an increase. |
 
 The ordering work follows from Octavia's documented [REJECT, redirect, and forwarding precedence](https://docs.openstack.org/octavia/latest/user/guides/l7.html#policy-position).
 The backend selection proof uses the [single redirect pool](https://docs.openstack.org/api-ref/load-balancer/v2/index.html#create-an-l7-policy) and existing [member weights](https://docs.openstack.org/api-ref/load-balancer/v2/index.html#create-member).
+With ready, empty, and invalid backend groups, member normalization loses the latter groups' response shares because they have no usable member destination.
+[ADR 0008](adr/0008-http-response-and-certificate-boundaries.md) therefore excludes this mapping from the complete Core implementation without assuming a particular replacement API.
 For expression limits, compare the [L7 request types](https://github.com/openstack/octavia/blob/19.0.0/octavia/api/v2/types/l7rule.py) and [database columns](https://github.com/openstack/octavia/blob/19.0.0/octavia/db/models.py) with the exact generated representation before proposing a limit increase.
+
+### L7 representation limits
+
+The [shared match tests](../../internal/cloud/http_match_test.go) and [adapter boundary tests](../../internal/cloud/openstack/graph/l7_limits_test.go) exercise the actual translation rather than a separate approximation.
+Octavia limits each predicate key and value to 255 characters and each policy to 50 predicates.
+The pinned Gateway API permits paths of 1024 characters, header names of 256 characters, header values of 4096 characters, and hostnames of 253 characters.
+
+An Exact path of 255 characters fits, while 256 does not.
+A normalized PathPrefix of 254 fits, while 255 needs a 256-character prefix after adding the path-element slash.
+Header names and values cross the boundary at 256 characters.
+Hostname escaping and the optional Host port expression can exceed the limit even when the input hostname fits Gateway API validation.
+The test fixtures demonstrate exact-hostname boundaries at 240 and 241 characters and wildcard boundaries at 232 and 233 characters.
+Those hostname lengths are fixture-specific because the number of escaped dots also changes the generated length.
+The Core maximum of 16 headers plus path and hostname uses 18 predicates, below the policy limit.
+
+These are gaps in the current mapping, not proof that every alternative encoding is impossible.
+Do not add unreviewed predicate splitting or raise provider limits to make the tests pass.
+The controller rejects these inputs before acquiring a new Route binding, and the adapter repeats the shared validation before cloud mutation.
+Resolving the gaps remains part of full Core support and requires a scoped representation or upstream design.
+
+### Review sequence
 
 Propose the action-order contract before building separate header, redirect, and response implementations around incompatible execution phases.
 Review weighted selection independently, then verify its interaction with error responses.
@@ -120,7 +143,7 @@ The following primitives inform the proposed mappings in [ADR 0005](adr/0005-cor
 | Fixed-host redirects | Redirect prefix and status fields exist, but cross-action precedence must be verified. |
 | Header and hostname matching | Host and header ACLs and ordered L7 policies exist, subject to API key and value limits. |
 | Logical listeners sharing a port | A physical listener can host L7 rules and SNI certificates, but duplicate protocol and port pairs are rejected. |
-| HTTPS | Kubernetes Secrets can supply certificate data, but Octavia consumes key manager references. Managed publication ownership remains unresolved. |
+| HTTPS | Kubernetes Secrets can supply certificate data, but Octavia consumes key manager references. Managed publication still needs codec support and recovery verification. |
 
 The [member API](https://docs.openstack.org/api-ref/load-balancer/v2/#create-member) permits addresses outside the supplied subnet when existing routing makes them reachable.
 Resolving a ClusterIP or headless Service to EndpointSlices is therefore a candidate, not an established portable mode.
@@ -172,7 +195,7 @@ The [Secret creation API](https://docs.openstack.org/barbican/latest/api/referen
 If creation succeeds but its response is lost before ownership metadata or the returned ID is persisted, recovery lacks a complete identity with which to authorize mutation or deletion.
 A durable intent or an idempotency token alone does not establish that identity.
 
-Two ownership mechanisms remain under review:
+ADR 0008 selects payload ownership as the first development path and retains initial metadata as an alternative if that path proves insufficient:
 
 | Candidate | Existing support | Remaining proof or implementation |
 | --- | --- | --- |
@@ -183,8 +206,13 @@ The payload candidate follows [PKCS12 bag attributes](https://www.rfc-editor.org
 Octavia already supplies a friendly name when [creating PKCS12 data](https://github.com/openstack/octavia/blob/19.0.0/octavia/certificates/manager/barbican.py), while its [consumer](https://github.com/openstack/octavia/blob/19.0.0/octavia/certificates/common/pkcs12.py) extracts the certificate and key without using that name for routing.
 Local experiments with synthetic certificates retained a structured ownership attribute and passed certificate/key extraction through the Octavia consumer and Go decoder.
 These checks establish file-format compatibility only, not Barbican storage, recovery, access control, or real TLS traffic.
-The reviewed [Go PKCS12 library](https://pkg.go.dev/software.sslmate.com/src/go-pkcs12) does not expose the required attribute round trip through its normal certificate-and-key encode/decode API.
-Prefer a maintained library enhancement over shipping the experimental ASN.1 manipulation or using deprecated conversion functions.
+The reviewed [Go PKCS12 library at v0.7.4](https://github.com/SSLMate/go-pkcs12/blob/v0.7.4/pkcs12.go) does not expose the required attribute round trip through its normal certificate-and-key encode/decode API.
+Its truststore encoder supports friendly names but does not produce the required certificate and private-key bundle.
+The decoder must expose bag attributes without discarding duplicate ownership markers.
+The [KDF implementation](https://github.com/SSLMate/go-pkcs12/blob/v0.7.4/crypto.go) also requires bounded iteration handling before decoding untrusted candidates.
+Payload size limits alone do not bound that work.
+These codec requirements remain implementation dependencies for ADR 0008.
+Use a maintained library enhancement rather than the experimental ASN.1 manipulation or deprecated conversion functions.
 
 For this candidate, the Barbican name only narrows discovery.
 The controller would validate the complete project, cluster, controller, Gateway, role, and certificate-revision identity from the payload, not infer ownership from the name or a shared certificate fingerprint.
@@ -206,9 +234,9 @@ Replacing the key manager or adding an inline certificate transport is outside t
 
 ## Implementation boundary
 
-The current compiler exposes unsupported action entry points in `internal/controller/httproute/httproute_actions.go` for request header modification, redirects, and required HTTP responses.
+The current compiler exposes unsupported action entry points in `internal/controller/httproute/httproute_actions.go` for request header modification, request-hostname-preserving redirects, and required HTTP responses.
 They return typed validation errors before binding or cloud mutation.
-A fixed-host redirect is an unimplemented representable candidate, while arbitrary request-host preservation needs an upstream primitive.
+The fixed-hostname redirect mapping is implemented under ADR 0005 with an API version prerequisite and local lifecycle coverage, and still needs live traffic evidence.
 These negative tests preserve the rejection boundary and do not prove the corresponding Core behavior.
 
 The connectivity implementation under [ADR 0004](adr/0004-network-access-and-recovery.md) does not select a future Service forwarding or TLS ownership model.

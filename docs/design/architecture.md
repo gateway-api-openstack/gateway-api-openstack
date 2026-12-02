@@ -23,7 +23,7 @@ This project does not adopt or migrate its resources.
 - Existing OpenStack resources are not adopted.
 - Unsupported or unrepresentable behavior is rejected through status.
 
-The current profile supports multiple valid HTTP listeners and one selected HTTPRoute per Gateway, with one rule and one Service backend.
+The current profile supports multiple valid HTTP listeners and one selected HTTPRoute per Gateway, with one rule forwarding to a Service or redirecting to a fixed hostname.
 It supports multiple parent Gateways, namespace-based attachment, authorized cross-namespace Service references, exact and wildcard hostnames, Exact or PathPrefix paths, and exact header matches.
 NodePort is the default member mode.
 The opt-in IPv4 Endpoint implementation awaits live network validation under [ADR 0007](adr/0007-direct-endpoint-members.md).
@@ -94,7 +94,7 @@ Ownership of a security group alone is insufficient authority to change a port.
 | Gateway | Amphora load balancer | One per Gateway. |
 | Gateway address | Allocated Floating IP or load balancer VIP | Existing addresses are not adopted, and requested Gateway addresses are unsupported. |
 | Listener | One HTTP listener per protocol and port | Logical listeners retain separate hostname constraints and status. Terminated HTTPS remains planned. |
-| HTTPRoute rule and match | Pool per rule, ordered L7 policies per match, and conjunctive rules | One selected Route per Gateway, with one rule and backend. Multiple match and hostname alternatives are supported. |
+| HTTPRoute rule and match | Pool per forwarding rule, L7 policies per match, and conjunctive rules. A redirect has no backend pool. | One selected Route per Gateway, with one rule and either one backend or a fixed-hostname redirect. Multiple match and hostname alternatives are supported. |
 | NodePort mode | Members on eligible worker Node addresses and NodePorts | Requires a NodePort Service. |
 | Endpoint mode | Members on resolved EndpointSlice addresses and ports | Opt-in IPv4 development mode with no verified cloud environment. |
 | Class health settings | HTTP health monitor for the route pool | Backend-specific policy is deferred. |
@@ -131,12 +131,13 @@ The adapter observes OpenStack, validates the complete relevant graph, calculate
 A later reconciliation observes the result again.
 Pure model and diff functions remain separate from API reads and writes.
 
-Creation follows dependencies:
+Forwarding creation follows dependencies:
 
 ```text
 LoadBalancer -> Listener -> Pool -> Member/HealthMonitor -> L7Policy -> L7Rule
 ```
 
+Fixed-hostname redirects use the same listener and policy ownership without backend resources, under [ADR 0005](adr/0005-core-resource-mapping.md#accepted-development-scope).
 Deletion checks ownership and follows reverse dependency order.
 Already absent owned resources count as deleted.
 The controller never uses an unvalidated cascade.
@@ -146,6 +147,13 @@ The controller never uses an unvalidated cascade.
 `internal/controller/model` compiles supplied Kubernetes observations without API calls or cloud mutations.
 It retains logical listeners, parent attachments, ordered HTTP matches, source object revisions, and Service backend groups with their weights and endpoint observations.
 It also preserves Core request header operations and redirects in filter order, including omitted redirect fields that depend on the incoming request.
+Runtime admission shares the filter validator and preserves `IncompatibleFilters` in parent status when filter conflicts reject the Route.
+The physical mapper implements ordinary forwarding and the scoped fixed-hostname redirect.
+It validates the same expanded path, hostname, and header predicates as the adapter before a new binding is acquired.
+Redirects read no backend Service, EndpointSlice, or Node and do not require worker security checks.
+Each rule records whether it forwards, redirects, or requires an HTTP response after matching.
+Omitted backends and wholly invalid positive-weight backends require 500, while a mixture retains each invalid backend's weight and response alongside valid backends.
+Each HTTP listener records an unmatched 404 separately from its ordered Route matches.
 Invalid references and unsupported rules remain explicit diagnostics, so a consumer cannot discard their traffic shares or silently forward their requests to a broader route.
 Endpoint conditions describe Kubernetes observations, not Amphora health or network reachability.
 
@@ -162,6 +170,8 @@ Service and EndpointSlice reads are shared across rules and routes, while backen
 Cross-namespace targets are read only when an observed ReferenceGrant permits at least one referring route.
 Namespace labels are collected when listener attachment uses a namespace selector.
 The current single-route selection chooses the eligible Route without discarding unsupported rules or backend groups from validation.
+After admission, the graph source lowers the admitted Routes together and distributes the result by Route UID.
+This keeps policy priorities in one order across the Gateway and shares the Node observation across backend rules.
 The HTTP lowerer groups listeners by protocol and port, assigns typed child keys, and orders matches within each physical listener.
 It combines equivalent attachments without duplicating their cloud resources.
 This translation does not authorize cleanup, which requires observed cloud identity and durable bindings.
@@ -170,6 +180,7 @@ The OpenStack adapter expands match priorities into contiguous policy positions,
 Local tests cover multiple listeners, Routes, and rules, reordering, child replacement, and converged no-op behavior.
 The controller retains one selected Route per Gateway and one rule per Route because a missing backend must produce HTTP 500 without falling through to a broader match.
 The required response and action-ordering APIs remain unresolved under [ADR 0005](adr/0005-core-resource-mapping.md).
+Logical response outcomes do not enable those cloud actions or change the deployed unmatched-request behavior.
 Rejected listeners do not contribute physical listeners or forwarding matches.
 Valid listeners continue to reconcile, while conflicting listeners are all excluded rather than selecting a winner.
 A Gateway with no valid HTTP listeners follows the existing rejection and cleanup path.
@@ -299,7 +310,8 @@ PathPrefix `/foo` needs an exact `/foo` policy and a `/foo/` prefix policy so th
 The [conformance guide](../testing-conformance.md) records current Core gaps.
 The [feasibility assessment](conformance-feasibility.md) identifies Octavia API blockers and designs needed for the broader compiler.
 The accepted [Core model boundaries](adr/0006-core-model-boundaries.md) and [HTTP mapping scope](adr/0005-core-resource-mapping.md#accepted-development-scope) guide implementation.
-The remaining sections of the Core mapping ADR retain unresolved action, backend, and certificate designs.
+The [response and certificate decision](adr/0008-http-response-and-certificate-boundaries.md) establishes response ownership, preserves backend selection outcomes, and selects PKCS12 payload ownership as the first publication direction.
+The corresponding action APIs, weighted selection representation, and certificate codec and recovery work remain incomplete.
 
 Kubernetes TLS Secrets are the planned default certificate source, but stock Amphora still requires cloud key manager references.
 Managed publication requires a certificate identity and lifecycle design, including rotation, rollback, SNI, and safe deletion.
