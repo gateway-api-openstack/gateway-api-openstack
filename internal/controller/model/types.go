@@ -82,14 +82,16 @@ type Gateway struct {
 
 // Listener keeps its logical identity even if a future mapping shares resources.
 type Listener struct {
-	Name           gatewayv1.SectionName
-	Port           gatewayv1.PortNumber
-	Protocol       gatewayv1.ProtocolType
-	Hostname       string
-	TLS            *ListenerTLS
-	AttachedRoutes int32
-	Rules          []RouteMatch
-	Diagnostics    []Diagnostic
+	Name     gatewayv1.SectionName
+	Port     gatewayv1.PortNumber
+	Protocol gatewayv1.ProtocolType
+	Hostname string
+	TLS      *ListenerTLS
+	// UnmatchedStatusCode applies only after no attached rule matches.
+	UnmatchedStatusCode int
+	AttachedRoutes      int32
+	Rules               []RouteMatch
+	Diagnostics         []Diagnostic
 }
 
 // Route retains every rule and each ParentRef targeting this Gateway.
@@ -107,6 +109,7 @@ type Rule struct {
 	Matches     []Match
 	Backends    []BackendGroup
 	Filters     []Filter
+	Action      Action
 	Diagnostics []Diagnostic
 }
 

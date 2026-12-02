@@ -42,7 +42,7 @@ func TestCompileFiltersPreservesOrderAndHeaderOperations(t *testing.T) {
 		},
 	}}
 	before := rule.DeepCopy()
-	filters, diagnostics := compileFilters(rule)
+	filters, diagnostics := CompileFilters(rule)
 	if len(diagnostics) != 0 {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
@@ -65,7 +65,7 @@ func TestCompileFiltersPreservesOrderAndHeaderOperations(t *testing.T) {
 	}
 
 	rule.Filters[0], rule.Filters[1] = rule.Filters[1], rule.Filters[0]
-	reversed, diagnostics := compileFilters(rule)
+	reversed, diagnostics := CompileFilters(rule)
 	if len(diagnostics) != 0 || reversed[0].Type != gatewayv1.HTTPRouteFilterRequestRedirect || reversed[1].Type != gatewayv1.HTTPRouteFilterRequestHeaderModifier {
 		t.Fatalf("filter order was lost: filters=%#v, diagnostics=%#v", reversed, diagnostics)
 	}
@@ -108,16 +108,22 @@ func TestCompileFiltersRejectsIncompatibleActions(t *testing.T) {
 		}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			filters, diagnostics := compileFilters(tc.rule)
+			filters, diagnostics := CompileFilters(tc.rule)
 			if len(filters) != len(tc.rule.Filters) {
 				t.Fatal("an invalid action disappeared from the rule")
 			}
-			for _, diagnostic := range diagnostics {
-				if diagnostic.Reason == string(gatewayv1.RouteReasonIncompatibleFilters) && diagnostic.Scope == ScopeRule {
-					return
-				}
+			if len(diagnostics) == 0 || diagnostics[0].Reason != string(gatewayv1.RouteReasonIncompatibleFilters) || diagnostics[0].Scope != ScopeRule {
+				t.Fatalf("diagnostics = %#v, want rule-scoped IncompatibleFilters first", diagnostics)
 			}
-			t.Fatalf("diagnostics = %#v, want rule-scoped IncompatibleFilters", diagnostics)
+			route := logicalRoute("invalid-filters", "/")
+			route.Spec.Rules = []gatewayv1.HTTPRouteRule{tc.rule}
+			compiled := compileLogical(t, forwardingInput(route)).Routes[0]
+			if len(compiled.Diagnostics) != 1 || compiled.Diagnostics[0].Reason != string(gatewayv1.RouteReasonIncompatibleFilters) || compiled.Diagnostics[0].Scope != ScopeRoute {
+				t.Fatalf("route rejection lost the filter conflict: %#v", compiled.Diagnostics)
+			}
+			if len(compiled.Parents) != 1 || compiled.Parents[0].State != AttachmentRejected || compiled.Parents[0].Diagnostics[0].Reason != string(gatewayv1.RouteReasonIncompatibleFilters) {
+				t.Fatalf("parent rejection lost the filter conflict: %#v", compiled.Parents)
+			}
 		})
 	}
 }
@@ -143,7 +149,7 @@ func TestCompileFiltersKeepsUnsupportedScope(t *testing.T) {
 		{name: "unknown redirect path", filter: gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Path: &gatewayv1.HTTPPathModifier{Type: "FuturePath"}}}, scope: ScopeRoute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			filters, diagnostics := compileFilters(gatewayv1.HTTPRouteRule{Filters: []gatewayv1.HTTPRouteFilter{tc.filter}})
+			filters, diagnostics := CompileFilters(gatewayv1.HTTPRouteRule{Filters: []gatewayv1.HTTPRouteFilter{tc.filter}})
 			if len(filters) != 1 || filters[0].Type != tc.filter.Type || len(diagnostics) != 1 || diagnostics[0].Scope != tc.scope || diagnostics[0].Reason != string(gatewayv1.RouteReasonUnsupportedValue) {
 				t.Fatalf("filters=%#v, diagnostics=%#v", filters, diagnostics)
 			}
@@ -185,12 +191,15 @@ func TestCompileOrdersRedirectAndForwardingTogether(t *testing.T) {
 	redirect.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{
 		Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{},
 	}}
-	got := compileLogical(t, Input{Gateway: logicalGateway(), Routes: []gatewayv1.HTTPRoute{redirect, forward}})
+	got := compileLogical(t, forwardingInput(redirect, forward))
 	if len(got.Listeners[0].Rules) != 2 || got.Listeners[0].Rules[0].Route.Name != "specific" || got.Listeners[0].Rules[1].Route.Name != "broad" {
 		t.Fatalf("action type changed Gateway API precedence: %#v", got.Listeners[0].Rules)
 	}
 	compiled := got.Routes[0].Rules[0]
-	if len(compiled.Diagnostics) != 0 || len(compiled.Backends) != 0 || len(compiled.Filters) != 1 || compiled.Filters[0].Redirect.StatusCode != http.StatusFound {
+	if compiled.Action.Type != ActionRedirect || len(compiled.Diagnostics) != 0 || len(compiled.Backends) != 0 || len(compiled.Filters) != 1 || compiled.Filters[0].Redirect.StatusCode != http.StatusFound {
 		t.Fatalf("redirect was interpreted as a missing backend: %#v", compiled)
+	}
+	if got.Routes[1].Rules[0].Action.Type != ActionForward {
+		t.Fatalf("specific rule did not resolve its forwarding backend: %#v", got.Routes[1].Rules[0])
 	}
 }

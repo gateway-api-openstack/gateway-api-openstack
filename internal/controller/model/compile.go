@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -82,6 +83,9 @@ func compileListeners(input Input) []Listener {
 	result := make([]Listener, 0, len(gateway.Spec.Listeners))
 	for _, listener := range gateway.Spec.Listeners {
 		compiled := Listener{Name: listener.Name, Port: listener.Port, Protocol: listener.Protocol}
+		if httpProtocol(listener.Protocol) {
+			compiled.UnmatchedStatusCode = http.StatusNotFound
+		}
 		if listener.Hostname != nil {
 			compiled.Hostname = string(*listener.Hostname)
 		}
@@ -178,7 +182,7 @@ func compileRoute(route *gatewayv1.HTTPRoute, input Input) Route {
 		if !RuleOptionsSupported(rule) {
 			compiled.Diagnostics = append(compiled.Diagnostics, *unsupported("named rules, timeouts, retries, and session persistence are not implemented", ScopeRule))
 		}
-		filters, diagnostics := compileFilters(rule)
+		filters, diagnostics := CompileFilters(rule)
 		compiled.Filters = filters
 		compiled.Diagnostics = append(compiled.Diagnostics, diagnostics...)
 		for _, backend := range rule.BackendRefs {
@@ -200,6 +204,13 @@ func compileRoute(route *gatewayv1.HTTPRoute, input Input) Route {
 			normalized.Index = matchIndex
 			compiled.Matches = append(compiled.Matches, normalized)
 		}
+		if len(compiled.Diagnostics) == 0 {
+			var diagnostic *Diagnostic
+			compiled.Action, diagnostic = compileAction(compiled)
+			if diagnostic != nil {
+				compiled.Diagnostics = append(compiled.Diagnostics, *diagnostic)
+			}
+		}
 		for _, diagnostic := range compiled.Diagnostics {
 			if diagnostic.Scope == ScopeRoute {
 				result.Diagnostics = append(result.Diagnostics, diagnostic)
@@ -211,7 +222,11 @@ func compileRoute(route *gatewayv1.HTTPRoute, input Input) Route {
 		result.Rules = append(result.Rules, compiled)
 	}
 	if len(result.Rules) != 0 && supportedRules == 0 && len(result.Diagnostics) == 0 {
-		result.Diagnostics = append(result.Diagnostics, *unsupported("HTTPRoute has no supported rules", ScopeRoute))
+		// Every rule was rejected. Preserve a concrete cause for parent status
+		// instead of replacing IncompatibleFilters with UnsupportedValue.
+		diagnostic := result.Rules[0].Diagnostics[0]
+		diagnostic.Scope = ScopeRoute
+		result.Diagnostics = append(result.Diagnostics, diagnostic)
 	}
 	return result
 }
