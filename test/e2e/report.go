@@ -34,6 +34,7 @@ const reportFormatVersion = "v1alpha1"
 
 const (
 	checkHTTPRouting        = "HTTP listener attachments and cross-namespace references"
+	checkHTTPRedirect       = "fixed-hostname HTTP redirect lifecycle"
 	checkEndpointBackends   = "Endpoint Service inputs and manual EndpointSlice lifecycle"
 	checkPreflight          = "preflight safety validation"
 	checkBackend            = "isolated Service backend"
@@ -85,6 +86,9 @@ func configuredChecks(config e2eConfig) []string {
 	}
 	if config.HTTPRouting {
 		checks = append(checks, checkHTTPRouting)
+	}
+	if config.HTTPRedirect {
+		checks = append(checks, checkHTTPRedirect)
 	}
 	if config.EndpointBackends {
 		checks = append(checks, checkEndpointBackends)

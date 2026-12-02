@@ -103,6 +103,7 @@ type Kubernetes struct {
 // Scenarios selects additional checks within the approved E2E resource scope.
 type Scenarios struct {
 	HTTPRouting        bool `json:"httpRouting,omitempty"`
+	HTTPRedirect       bool `json:"httpRedirect,omitempty"`
 	EndpointBackends   bool `json:"endpointBackends,omitempty"`
 	LocalLifecycle     bool `json:"localLifecycle,omitempty"`
 	FloatingIPRecovery bool `json:"floatingIPRecovery,omitempty"`
@@ -255,6 +256,7 @@ func newRuntime(
 		FloatingIPDeletion:           config.Scenarios.FloatingIPDeletion,
 		MemberTransitions:            config.Scenarios.MemberTransitions,
 		HTTPRouting:                  config.Scenarios.HTTPRouting,
+		HTTPRedirect:                 config.Scenarios.HTTPRedirect,
 		EndpointBackends:             config.Scenarios.EndpointBackends,
 		BackendMemberMode:            config.Backend.MemberMode,
 		ControllerName:               identity.controllerName,
