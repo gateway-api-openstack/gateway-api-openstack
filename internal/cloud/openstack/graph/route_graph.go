@@ -485,7 +485,7 @@ func (p *Provider) executeRouteMutation(ctx context.Context, desired desiredRout
 		if tagErr != nil {
 			return tagErr
 		}
-		_, err = p.octavia.CreatePolicy(ctx, l7policies.CreateOpts{
+		opts := l7policies.CreateOpts{
 			Name:           resourceName(desired.spec.Identity, step.policy.role),
 			ListenerID:     desired.spec.Gateway.ListenerID(step.policy.key.Listener),
 			Action:         l7policies.ActionRedirectToPool,
@@ -494,14 +494,31 @@ func (p *Provider) executeRouteMutation(ctx context.Context, desired desiredRout
 			RedirectPoolID: step.parentID,
 			AdminStateUp:   boolPointer(false),
 			Tags:           tags,
-		})
+		}
+		if redirect := step.policy.match.Redirect; redirect != nil {
+			opts.Action = l7policies.ActionRedirectPrefix
+			opts.RedirectPoolID = ""
+			opts.RedirectPrefix = redirect.Prefix
+			opts.RedirectHttpCode = int32(redirect.StatusCode)
+		}
+		_, err = p.octavia.CreatePolicy(ctx, opts)
 	case routeMutationUpdatePolicy:
-		_, err = p.octavia.UpdatePolicy(ctx, step.id, l7policies.UpdateOpts{
+		empty := ""
+		opts := l7policies.UpdateOpts{
 			Action:         l7policies.ActionRedirectToPool,
 			Position:       step.policy.position,
 			RedirectPoolID: &step.parentID,
+			RedirectPrefix: &empty,
+			RedirectURL:    &empty,
 			AdminStateUp:   boolPointer(false),
-		})
+		}
+		if redirect := step.policy.match.Redirect; redirect != nil {
+			opts.Action = l7policies.ActionRedirectPrefix
+			opts.RedirectPoolID = &empty
+			opts.RedirectPrefix = &redirect.Prefix
+			opts.RedirectHttpCode = int32(redirect.StatusCode)
+		}
+		_, err = p.octavia.UpdatePolicy(ctx, step.id, opts)
 	case routeMutationCreateRule:
 		tags, tagErr := desired.identity.ChildTags(step.rule.role, step.rule.key)
 		if tagErr != nil {

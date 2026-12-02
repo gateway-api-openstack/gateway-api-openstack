@@ -144,7 +144,7 @@ func (r *Reconciler) enqueueHTTPRoutesForNode(ctx context.Context, object client
 	}
 	for index := range routes.Items {
 		route := &routes.Items[index]
-		if !structurallySupportedRoute(route) {
+		if !structurallySupportedRoute(route) || isRedirectRule(route.Spec.Rules[0]) {
 			continue
 		}
 		managed, err := inputs.hasNodePortParent(ctx, r, route)

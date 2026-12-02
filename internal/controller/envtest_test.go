@@ -156,6 +156,9 @@ func TestControllerEnvtest(t *testing.T) {
 		testHTTPRouteBindingConflictsAndIndexes(t, apiClient, cacheClient, config)
 	})
 	testGraphWriterTriggerEquivalence(t, apiClient, cacheClient, config, gateway)
+	t.Run("HTTPRoute redirect transitions", func(t *testing.T) {
+		testHTTPRouteRedirectTransitions(t, apiClient, cacheClient, config, gateway)
+	})
 	testFinalizersWithNewReconciler(t, apiClient, cacheClient, config, gatewayClass, gateway)
 	t.Run("GatewayClass topology isolation", func(t *testing.T) {
 		testGatewayClassTopologyIsolation(t, apiClient, cacheClient, config)

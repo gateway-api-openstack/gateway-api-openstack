@@ -33,29 +33,80 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
 )
 
-func TestUnsupportedAmphoraActionsDoNotBindOrProvision(t *testing.T) {
+func TestUnprogrammableRoutesDoNotBindOrProvision(t *testing.T) {
+	backend := gatewayv1.HTTPBackendRef{BackendRef: gatewayv1.BackendRef{
+		BackendObjectReference: gatewayv1.BackendObjectReference{Name: "backend", Port: ptr.To(gatewayv1.PortNumber(80))},
+	}}
+	crossNamespaceBackend := *backend.DeepCopy()
+	crossNamespaceBackend.Namespace = ptr.To(gatewayv1.Namespace("shared"))
+	weightedBackend := *backend.DeepCopy()
+	weightedBackend.Weight = ptr.To(int32(3))
+	secondBackend := *backend.DeepCopy()
+	secondBackend.Name, secondBackend.Weight = "second", ptr.To(int32(2))
+	missingBackend := *backend.DeepCopy()
+	missingBackend.Name, missingBackend.Weight = "missing", ptr.To(int32(5))
+	zeroBackend := *backend.DeepCopy()
+	zeroBackend.Weight = ptr.To(int32(0))
+	headers := []gatewayv1.HTTPRouteFilter{{
+		Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
+		RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
+			Add:    []gatewayv1.HTTPHeader{{Name: "X-Added", Value: "one"}},
+			Set:    []gatewayv1.HTTPHeader{{Name: "X-Replaced", Value: "two"}},
+			Remove: []string{"X-Removed"},
+		},
+	}}
 	for _, test := range []struct {
-		name    string
-		filters []gatewayv1.HTTPRouteFilter
-		message string
+		name           string
+		filters        []gatewayv1.HTTPRouteFilter
+		backends       []gatewayv1.HTTPBackendRef
+		readyServices  []string
+		emptyServices  []string
+		message        string
+		acceptedReason gatewayv1.RouteConditionReason
+		resolvedReason gatewayv1.RouteConditionReason
 	}{
-		{name: "request headers", filters: []gatewayv1.HTTPRouteFilter{{
-			Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
-			RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
-				Add:    []gatewayv1.HTTPHeader{{Name: "X-Added", Value: "one"}},
-				Set:    []gatewayv1.HTTPHeader{{Name: "X-Replaced", Value: "two"}},
-				Remove: []string{"X-Removed"},
-			},
-		}}, message: "route-scoped header operations"},
+		{name: "request headers with backend", filters: headers, backends: []gatewayv1.HTTPBackendRef{backend}, message: "route-scoped header operations"},
+		{name: "request headers without backend", filters: headers, message: "route-scoped header operations"},
 		{name: "request hostname redirect", filters: []gatewayv1.HTTPRouteFilter{{
 			Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
-			RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Scheme: ptr.To("https")},
+			RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{},
 		}}, message: "request-hostname preservation"},
-		{name: "static hostname redirect", filters: []gatewayv1.HTTPRouteFilter{{
+		{name: "redirect without configured capability", filters: []gatewayv1.HTTPRouteFilter{{
 			Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
 			RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname("example.test"))},
-		}}, message: "fixed hostname is not implemented"},
+		}}, message: "Octavia API version 2.9"},
+		{name: "duplicate header filters", filters: []gatewayv1.HTTPRouteFilter{headers[0], headers[0]},
+			message: "cannot be repeated", acceptedReason: gatewayv1.RouteReasonIncompatibleFilters},
+		{name: "redirect with rewrite", filters: []gatewayv1.HTTPRouteFilter{
+			{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{}},
+			{Type: gatewayv1.HTTPRouteFilterURLRewrite, URLRewrite: &gatewayv1.HTTPURLRewriteFilter{}},
+		}, message: "cannot be combined", acceptedReason: gatewayv1.RouteReasonIncompatibleFilters},
+		{name: "redirect with backend", filters: []gatewayv1.HTTPRouteFilter{{
+			Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{},
+		}}, backends: []gatewayv1.HTTPBackendRef{backend}, message: "cannot be combined", acceptedReason: gatewayv1.RouteReasonIncompatibleFilters},
+		{name: "conflicting header operations", filters: []gatewayv1.HTTPRouteFilter{{
+			Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
+			RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
+				Set: []gatewayv1.HTTPHeader{{Name: "X-Value", Value: "set"}}, Remove: []string{"x-value"},
+			},
+		}}, message: "only one operation", acceptedReason: gatewayv1.RouteReasonIncompatibleFilters},
+		{name: "missing header configuration", filters: []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier}},
+			message: "requires requestHeaderModifier"},
+		{name: "unknown filter after conflicting filters", filters: []gatewayv1.HTTPRouteFilter{headers[0], headers[0], {Type: "FutureFilter"}},
+			message: "FutureFilter"},
+		{name: "extended redirect scheme", filters: []gatewayv1.HTTPRouteFilter{{
+			Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Scheme: ptr.To("https")},
+		}}, message: "outside the Core HTTP profile"},
 		{name: "omitted backend", message: "HTTP 500"},
+		{name: "empty backends", backends: []gatewayv1.HTTPBackendRef{}, message: "HTTP 500"},
+		{name: "multiple positive backend weights", backends: []gatewayv1.HTTPBackendRef{weightedBackend, secondBackend},
+			readyServices: []string{"backend", "second"}, message: "exactly one backendRef"},
+		{name: "weighted empty and invalid backend shares", backends: []gatewayv1.HTTPBackendRef{weightedBackend, secondBackend, missingBackend},
+			readyServices: []string{"backend"}, emptyServices: []string{"second"}, message: "exactly one backendRef"},
+		{name: "all backend weights zero", backends: []gatewayv1.HTTPBackendRef{zeroBackend},
+			readyServices: []string{"backend"}, message: "positive weight"},
+		{name: "missing Service", backends: []gatewayv1.HTTPBackendRef{backend}, message: "not found", resolvedReason: gatewayv1.RouteReasonBackendNotFound},
+		{name: "denied Service reference", backends: []gatewayv1.HTTPBackendRef{crossNamespaceBackend}, message: "not permitted", resolvedReason: gatewayv1.RouteReasonRefNotPermitted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := testConfig()
@@ -63,7 +114,7 @@ func TestUnsupportedAmphoraActionsDoNotBindOrProvision(t *testing.T) {
 			route := mapperTestHTTPRoute(gateway.Namespace, "route", gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}, "backend")
 			route.UID, route.Generation = "route-uid", 1
 			route.Spec.Rules[0].Filters = test.filters
-			route.Spec.Rules[0].BackendRefs = nil
+			route.Spec.Rules[0].BackendRefs = test.backends
 			route.Annotations = map[string]string{"example.test/foreign": "preserve"}
 			route.Finalizers = []string{"example.test/foreign"}
 			foreignParent := gatewayv1.RouteParentStatus{
@@ -71,13 +122,36 @@ func TestUnsupportedAmphoraActionsDoNotBindOrProvision(t *testing.T) {
 				Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", LastTransitionTime: metav1.NewTime(time.Unix(1, 0).UTC())}},
 			}
 			route.Status.Parents = []gatewayv1.RouteParentStatus{foreignParent}
-			kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(class, gateway, route).Build()
+			objects := []client.Object{class, gateway, route}
+			for i, name := range test.readyServices {
+				service, endpoints, node := validNodePortBackend(gateway.Namespace, name)
+				service.Spec.Ports[0].NodePort += int32(i)
+				objects = append(objects, service, endpoints)
+				if i == 0 {
+					objects = append(objects, node)
+				}
+			}
+			for i, name := range test.emptyServices {
+				service, _, _ := validNodePortBackend(gateway.Namespace, name)
+				service.Spec.Ports[0].NodePort += int32(len(test.readyServices) + i)
+				objects = append(objects, service)
+			}
+			kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(objects...).Build()
 			provider := &recordingProvider{}
 			r := newTestReconciler(Reconciler{Client: kubeClient, APIReader: kubeClient, Config: cfg, Coordinator: &graph.Coordinator{}}, provider)
 			_, err := r.buildRouteModelWithReader(t.Context(), kubeClient, route, gateway)
-			var unsupported *routeBuildError
-			if !errors.As(err, &unsupported) || unsupported.kind != routeErrorUnsupported || !strings.Contains(unsupported.message, test.message) {
-				t.Fatalf("unsupported action error=%v", err)
+			if err == nil || !strings.Contains(err.Error(), test.message) {
+				t.Fatalf("route model error=%v, want %q", err, test.message)
+			}
+			if test.resolvedReason == "" {
+				var unsupported *routeBuildError
+				kind := routeErrorUnsupported
+				if test.acceptedReason == gatewayv1.RouteReasonIncompatibleFilters {
+					kind = routeErrorIncompatibleFilters
+				}
+				if !errors.As(err, &unsupported) || unsupported.kind != kind {
+					t.Fatalf("unsupported action error=%v", err)
+				}
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}
 			for range 2 {
@@ -90,7 +164,7 @@ func TestUnsupportedAmphoraActionsDoNotBindOrProvision(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !apiequality.Semantic.DeepEqual(current.Annotations, route.Annotations) || !apiequality.Semantic.DeepEqual(current.Finalizers, route.Finalizers) || len(current.Status.Parents) != 2 {
-				t.Fatalf("unsupported route acquired binding metadata or lost foreign status: %#v", current)
+				t.Fatalf("unprogrammable route acquired binding metadata or lost foreign status: %#v", current)
 			}
 			for _, parent := range current.Status.Parents {
 				if parent.ControllerName == foreignParent.ControllerName {
@@ -99,13 +173,26 @@ func TestUnsupportedAmphoraActionsDoNotBindOrProvision(t *testing.T) {
 					}
 					continue
 				}
+				acceptedStatus, acceptedReason := metav1.ConditionFalse, gatewayv1.RouteReasonUnsupportedValue
+				if test.acceptedReason != "" {
+					acceptedReason = test.acceptedReason
+				}
+				resolvedStatus, resolvedReason := metav1.ConditionUnknown, gatewayv1.RouteReasonPending
+				if test.resolvedReason != "" {
+					acceptedStatus, acceptedReason = metav1.ConditionTrue, gatewayv1.RouteReasonAccepted
+					resolvedStatus, resolvedReason = metav1.ConditionFalse, test.resolvedReason
+				}
 				accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
-				if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != string(gatewayv1.RouteReasonUnsupportedValue) {
-					t.Fatalf("unsupported action status=%#v", parent)
+				if accepted == nil || accepted.Status != acceptedStatus || accepted.Reason != string(acceptedReason) || accepted.ObservedGeneration != route.Generation {
+					t.Fatalf("Accepted condition=%#v", accepted)
+				}
+				resolved := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+				if resolved == nil || resolved.Status != resolvedStatus || resolved.Reason != string(resolvedReason) || resolved.ObservedGeneration != route.Generation {
+					t.Fatalf("ResolvedRefs condition=%#v", resolved)
 				}
 			}
 			if len(provider.GatewaySpecs())+len(provider.RouteSpecs())+len(provider.DeletedGateways())+len(provider.DeletedRoutes()) != 0 {
-				t.Fatal("unsupported action called the cloud provider")
+				t.Fatal("unprogrammable route called the cloud provider")
 			}
 		})
 	}

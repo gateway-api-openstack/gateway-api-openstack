@@ -265,6 +265,8 @@ func statusForRouteBuildError(err error) routeReconcileStatus {
 	var buildError *routeBuildError
 	if errors.As(err, &buildError) {
 		switch buildError.kind {
+		case routeErrorIncompatibleFilters:
+			return rejectedRouteStatus(string(gatewayv1.RouteReasonIncompatibleFilters), buildError.message)
 		case routeErrorInvalidKind:
 			return unresolvedRouteStatus(string(gatewayv1.RouteReasonInvalidKind), buildError.message)
 		case routeErrorRefNotPermitted:
