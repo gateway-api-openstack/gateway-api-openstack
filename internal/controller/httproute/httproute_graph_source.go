@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"sort"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -51,6 +52,7 @@ func (r *Reconciler) ObserveRouteGraph(ctx context.Context, request graph.Reques
 	}
 	input := graph.RouteInputs{Nodes: make([]cloud.RouteGraphNode, 0, len(routes))}
 	fences := make([]func(context.Context) error, 0, len(routes))
+	var admitted []*gatewayv1.HTTPRoute
 	foundRequested := request.Route == nil
 	for i := range routes {
 		route := &routes[i]
@@ -90,14 +92,15 @@ func (r *Reconciler) ObserveRouteGraph(ctx context.Context, request graph.Reques
 			if routeProgrammedCheckpointNeeded(r.Config, route, gateway) {
 				return graph.RouteInputs{}, errHTTPRouteChanged
 			}
-			snapshot, err := r.buildRouteValidationSnapshotFromInputs(ctx, route, gateway, routeSnapshotForEnsure, backends)
+			snapshot, err := r.observeAdmittedRouteSnapshot(ctx, route, gateway, backends)
 			if err != nil {
 				return graph.RouteInputs{}, &cloud.GraphError{Identity: identity, Err: err}
 			}
 			if snapshot.disposition != routeValidationReady {
 				return graph.RouteInputs{}, &cloud.GraphError{Identity: identity, Err: errHTTPRouteChanged}
 			}
-			node.Disposition, node.Spec = cloud.GraphEnsure, snapshot.desired
+			node.Disposition = cloud.GraphEnsure
+			admitted = append(admitted, snapshot.route)
 			fences = append(fences, func(ctx context.Context) error {
 				return r.sealRouteOwnershipSnapshot(ctx, snapshot, routeBindingRequired)
 			})
@@ -110,14 +113,28 @@ func (r *Reconciler) ObserveRouteGraph(ctx context.Context, request graph.Reques
 	if !foundRequested {
 		return graph.RouteInputs{}, errHTTPRouteChanged
 	}
-	ensured := 0
-	for _, node := range input.Nodes {
-		if node.Disposition == cloud.GraphEnsure {
-			ensured++
-		}
-	}
-	if ensured > 1 {
+	if len(admitted) > 1 {
 		return graph.RouteInputs{}, newRouteBuildError(routeErrorUnsupported, "multiple active HTTPRoutes require HTTP error and action-ordering support")
+	}
+	if len(admitted) != 0 {
+		desired, err := r.buildRouteModelsFromInputs(ctx, r.APIReader, admitted, gateway, backends)
+		if err != nil {
+			var graphError *cloud.GraphError
+			if !errors.As(err, &graphError) && len(admitted) == 1 {
+				err = &cloud.GraphError{Identity: controller.RouteIdentity(r.Config, gateway, admitted[0]), Err: err}
+			}
+			return graph.RouteInputs{}, err
+		}
+		for i := range input.Nodes {
+			node := &input.Nodes[i]
+			if node.Disposition == cloud.GraphEnsure {
+				model, found := desired[types.UID(node.Spec.Identity.RouteUID)]
+				if !found {
+					return graph.RouteInputs{}, &cloud.GraphError{Identity: node.Spec.Identity, Err: errHTTPRouteChanged}
+				}
+				node.Spec = model
+			}
+		}
 	}
 	input.Validate = func(ctx context.Context) error {
 		current, err := r.liveGraphRoutes(ctx, request.Identity)
@@ -138,6 +155,24 @@ func (r *Reconciler) ObserveRouteGraph(ctx context.Context, request graph.Reques
 		return nil
 	}
 	return input, nil
+}
+
+// observeAdmittedRouteSnapshot validates route authority and admission without
+// assigning policy order. The graph source lowers all admitted Routes together.
+func (r *Reconciler) observeAdmittedRouteSnapshot(ctx context.Context, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway, inputs *routeModelInputs) (routeValidationSnapshot, error) {
+	snapshot, parent, err := r.observeRouteValidationSnapshot(ctx, route, gateway, routeSnapshotForEnsure)
+	if err != nil || snapshot.disposition == routeValidationGatewayPending {
+		return snapshot, err
+	}
+	snapshot.selection, err = r.selectRouteModel(snapshot, parent, routeSnapshotForEnsure, inputs)
+	if err != nil {
+		return routeValidationSnapshot{}, err
+	}
+	snapshot.backends = inputs
+	if err := r.finishRouteBindingSnapshot(&snapshot, routeSnapshotForEnsure); err != nil {
+		return routeValidationSnapshot{}, err
+	}
+	return snapshot, nil
 }
 
 func (r *Reconciler) liveGraphRoutes(ctx context.Context, identity cloud.Identity) ([]gatewayv1.HTTPRoute, error) {

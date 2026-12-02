@@ -18,28 +18,49 @@ package httproute
 
 import (
 	"net/http"
+	"slices"
 
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
 
 // compileRouteAction rejects actions that the current Amphora model cannot emit.
-// No filter is supported yet, so report the first unsupported action.
+// Validate all filters before reporting the first unavailable cloud action.
 func compileRouteAction(rule gatewayv1.HTTPRouteRule) error {
+	_, diagnostics := model.CompileFilters(rule)
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Scope == model.ScopeRoute {
+			return newRouteBuildError(routeErrorUnsupported, "%s", diagnostic.Message)
+		}
+	}
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Reason == string(gatewayv1.RouteReasonIncompatibleFilters) {
+			return newRouteBuildError(routeErrorIncompatibleFilters, "%s", diagnostic.Message)
+		}
+	}
+	if len(diagnostics) != 0 {
+		return newRouteBuildError(routeErrorUnsupported, "%s", diagnostics[0].Message)
+	}
 	if len(rule.Filters) == 0 {
 		if len(rule.BackendRefs) == 0 {
 			return compileHTTPResponse(http.StatusInternalServerError)
 		}
 		return nil
 	}
-	filter := rule.Filters[0]
-	switch filter.Type {
-	case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
-		return compileRequestHeaderModifier(filter.RequestHeaderModifier)
-	case gatewayv1.HTTPRouteFilterRequestRedirect:
-		return compileRequestRedirect(filter.RequestRedirect)
-	default:
-		return newRouteBuildError(routeErrorUnsupported, "HTTPRoute filter %s is not supported", filter.Type)
+	for _, filter := range rule.Filters {
+		switch filter.Type {
+		case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
+			return compileRequestHeaderModifier(filter.RequestHeaderModifier)
+		case gatewayv1.HTTPRouteFilterRequestRedirect:
+			if err := compileRequestRedirect(filter.RequestRedirect); err != nil {
+				return err
+			}
+		default:
+			return newRouteBuildError(routeErrorUnsupported, "HTTPRoute filter %s is not supported", filter.Type)
+		}
 	}
+	return nil
 }
 
 func compileRequestHeaderModifier(_ *gatewayv1.HTTPHeaderFilter) error {
@@ -51,13 +72,24 @@ func compileRequestHeaderModifier(_ *gatewayv1.HTTPHeaderFilter) error {
 
 func compileRequestRedirect(redirect *gatewayv1.HTTPRequestRedirectFilter) error {
 	if redirect != nil && redirect.Hostname != nil {
-		// Static-host redirects have an Octavia primitive. Phase 5 must prove
-		// scheme, port, path, query, and precedence before lowering them.
-		return newRouteBuildError(routeErrorUnsupported, "RequestRedirect with a fixed hostname is not implemented")
+		return nil
 	}
 	// TODO(octavia): Lower redirects that preserve the request hostname when
 	// the public API supports dynamic redirects with the required semantics.
 	return newRouteBuildError(routeErrorUnsupported, "RequestRedirect without hostname requires request-hostname preservation in Octavia")
+}
+
+func isRedirectRule(rule gatewayv1.HTTPRouteRule) bool {
+	return slices.ContainsFunc(rule.Filters, func(filter gatewayv1.HTTPRouteFilter) bool {
+		return filter.Type == gatewayv1.HTTPRouteFilterRequestRedirect
+	})
+}
+
+func (r *Reconciler) validateRouteCapabilities(route *gatewayv1.HTTPRoute) error {
+	if !r.Config.SupportsHTTPRedirects && slices.ContainsFunc(route.Spec.Rules, isRedirectRule) {
+		return newRouteBuildError(routeErrorUnsupported, "fixed-hostname redirects require Octavia API version 2.9 or later")
+	}
+	return nil
 }
 
 func compileHTTPResponse(statusCode int) error {

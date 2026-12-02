@@ -110,6 +110,12 @@ func (r *Reconciler) evaluateRouteSlotWithReader(
 	route *gatewayv1.HTTPRoute,
 	gateway *gatewayv1.Gateway,
 ) (routeSlotDecision, error) {
+	if err := r.validateRouteCapabilities(route); err != nil {
+		return routeSlotDecision{rejection: err}, nil
+	}
+	if isRedirectRule(route.Spec.Rules[0]) {
+		return routeSlotDecision{canReserve: true}, nil
+	}
 	if !controller.HasGatewayTopologyBinding(r.Config, gateway) {
 		return routeSlotDecision{canReserve: true}, nil
 	}

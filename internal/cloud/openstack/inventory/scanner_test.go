@@ -33,6 +33,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/clients"
 	openstackidentity "github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/identity"
+	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 )
 
 func TestScanReturnsMatchedGraphUsingReadOnlyPaginatedQueries(t *testing.T) {
@@ -473,6 +474,7 @@ func newAuditScanFixture(t *testing.T, identity openstackidentity.Identity) *aud
 		}},
 		policies: []map[string]any{{
 			"id": "policy-1", "project_id": identity.Value().OpenStackProjectID,
+			"action":              string(l7policies.ActionRedirectToPool),
 			"provisioning_status": "ACTIVE", "listener_id": "listener-1",
 			"redirect_pool_id": "pool-1", "tags": policyTags,
 		}},

@@ -20,20 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
-)
-
-// Octavia 19.0.0 validates each L7 key and value at 255 characters and permits
-// at most 50 predicates in one policy. Validate after translation.
-const (
-	octaviaL7ValueLimit    = 255
-	octaviaPolicyRuleLimit = 50
 )
 
 type desiredPolicy struct {
@@ -73,6 +64,19 @@ func (p *Provider) buildDesiredRule(spec cloud.RouteSpec, rule cloud.RouteRuleSp
 	}
 	if rule.Index < 0 {
 		return invalid(errors.New("route rule index must not be negative"))
+	}
+	policies, err := policiesFor(rule)
+	if err != nil {
+		return invalid(err)
+	}
+	if rule.Matches[0].Redirect != nil {
+		if !p.redirectsSupported {
+			return invalid(errors.New("HTTP redirects require Octavia API version 2.9 or newer"))
+		}
+		if len(rule.Members) != 0 {
+			return invalid(errors.New("redirect rules must not contain backend members"))
+		}
+		return desiredRoute{identity: identity, spec: spec, rule: rule, policies: policies}, nil
 	}
 	for _, role := range []string{rolePool, roleMember, roleMonitor} {
 		if _, err := identity.ChildTags(role, cloud.ResourceKey{Kind: cloud.ResourceRule, RuleIndex: rule.Index}); err != nil {
@@ -140,10 +144,6 @@ func (p *Provider) buildDesiredRule(spec cloud.RouteSpec, rule cloud.RouteRuleSp
 		monitor.MaxRetries < 1 || monitor.MaxRetries > 10 || monitor.MaxRetriesDown < 1 || monitor.MaxRetriesDown > 10 {
 		return invalid(errors.New("health monitor requires positive intervals, timeout below delay, and retry counts within 1-10"))
 	}
-	policies, err := policiesFor(rule)
-	if err != nil {
-		return invalid(err)
-	}
 	return desiredRoute{
 		identity:      identity,
 		spec:          spec,
@@ -158,55 +158,36 @@ func (p *Provider) buildDesiredRule(spec cloud.RouteSpec, rule cloud.RouteRuleSp
 // has been calculated by the controller. Key ordinals are independent of values.
 func policiesFor(rule cloud.RouteRuleSpec) ([]desiredPolicy, error) {
 	if len(rule.Matches) == 0 {
-		return nil, errors.New("forwarding rule requires at least one match")
+		return nil, errors.New("route rule requires at least one match")
 	}
 	var policies []desiredPolicy
 	keys := make(map[cloud.ResourceKey]struct{})
 	for _, match := range rule.Matches {
-		if err := match.Listener.Validate(); err != nil {
-			return nil, err
+		if (match.Redirect != nil) != (rule.Matches[0].Redirect != nil) {
+			return nil, errors.New("route rule must use one action type across its matches")
 		}
-		if match.MatchIndex < 0 || match.HostIndex < 0 || match.Priority < 0 {
-			return nil, errors.New("match ordinals and priority must not be negative")
-		}
-		if match.PathType != cloud.PathMatchExact && match.PathType != cloud.PathMatchPrefix {
-			return nil, fmt.Errorf("unsupported path match type %q", match.PathType)
-		}
-		path := match.PathValue
-		if path == "" {
-			path = "/"
-		}
-		if !strings.HasPrefix(path, "/") {
-			return nil, errors.New("match path must start with /")
-		}
-		key := cloud.ResourceKey{Kind: cloud.ResourcePolicy, Listener: match.Listener, RuleIndex: rule.Index,
-			MatchIndex: match.MatchIndex, HostIndex: match.HostIndex, Variant: "exact"}
-		expanded := []desiredPolicy{{role: rolePolicyExact, key: key, match: &match, compareType: l7policies.CompareTypeEqual, path: path}}
-		if match.PathType == cloud.PathMatchPrefix {
-			path = strings.TrimRight(path, "/")
-			if path == "" {
-				key.Variant = "prefix"
-				expanded = []desiredPolicy{{role: rolePolicyPrefix, key: key, match: &match, compareType: l7policies.CompareTypeStartWith, path: "/"}}
-			} else {
-				expanded[0].path = path
-				key.Variant = "prefix"
-				expanded = append(expanded, desiredPolicy{role: rolePolicyPrefix, key: key, match: &match, compareType: l7policies.CompareTypeStartWith, path: path + "/"})
+		if match.Redirect != nil {
+			if err := match.Redirect.Validate(); err != nil {
+				return nil, err
 			}
 		}
-		for _, policy := range expanded {
+		variants, err := cloud.ExpandHTTPMatch(match)
+		if err != nil {
+			return nil, err
+		}
+		for _, variant := range variants {
+			key := cloud.ResourceKey{Kind: cloud.ResourcePolicy, Listener: match.Listener, RuleIndex: rule.Index,
+				MatchIndex: match.MatchIndex, HostIndex: match.HostIndex, Variant: variant.Variant}
+			policy := desiredPolicy{role: rolePolicyExact, key: key, match: &match,
+				compareType: l7policies.CompareTypeEqual, path: variant.PathValue}
+			if variant.PathType == cloud.PathMatchPrefix {
+				policy.role = rolePolicyPrefix
+				policy.compareType = l7policies.CompareTypeStartWith
+			}
 			if _, exists := keys[policy.key]; exists {
 				return nil, errors.New("duplicate policy child key")
 			}
 			keys[policy.key] = struct{}{}
-			rules := rulesFor(policy)
-			if len(rules) > octaviaPolicyRuleLimit {
-				return nil, errors.New("match exceeds the Octavia policy rule limit")
-			}
-			for _, predicate := range rules {
-				if len(predicate.value) == 0 || utf8.RuneCountInString(predicate.value) > octaviaL7ValueLimit || utf8.RuneCountInString(predicate.header) > octaviaL7ValueLimit || strings.ContainsAny(predicate.value, "\r\n\x00") {
-					return nil, errors.New("match exceeds the Octavia L7 key or value representation")
-				}
-			}
 			policies = append(policies, policy)
 		}
 	}
@@ -214,28 +195,25 @@ func policiesFor(rule cloud.RouteRuleSpec) ([]desiredPolicy, error) {
 }
 
 func rulesFor(policy desiredPolicy) []desiredRule {
-	predicate := func(name string) cloud.ResourceKey {
+	variant := cloud.HTTPMatchVariant{Variant: policy.key.Variant, PathType: cloud.PathMatchExact, PathValue: policy.path}
+	if policy.compareType == l7policies.CompareTypeStartWith {
+		variant.PathType = cloud.PathMatchPrefix
+	}
+	predicates := cloud.HTTPMatchPredicates(*policy.match, variant)
+	rules := make([]desiredRule, 0, len(predicates))
+	for _, predicate := range predicates {
 		key := policy.key
 		key.Kind = cloud.ResourcePredicate
-		key.Predicate = name
-		return key
-	}
-	rules := []desiredRule{{role: roleRulePath, key: predicate("path"), ruleType: l7policies.TypePath,
-		compareType: policy.compareType, value: policy.path}}
-	if hostname := policy.match.Hostname; hostname != "" {
-		// Host is case-insensitive in Amphora. An optional port is not part of
-		// Gateway API hostname matching, including for exact hostnames.
-		value := regexp.QuoteMeta(hostname)
-		if strings.HasPrefix(hostname, "*.") {
-			value = "([^.]+\\.)+" + regexp.QuoteMeta(strings.TrimPrefix(hostname, "*."))
+		key.Predicate = predicate.Slot
+		role := roleRulePath
+		switch predicate.Type {
+		case cloud.HTTPPredicateHostname:
+			role = roleRuleHost
+		case cloud.HTTPPredicateHeader:
+			role = roleRuleHeader
 		}
-		rules = append(rules, desiredRule{role: roleRuleHost, key: predicate("host"), ruleType: l7policies.TypeHostName,
-			compareType: l7policies.CompareTypeRegex, value: "^" + value + "(:[0-9]+)?$"})
-	}
-	for index, header := range policy.match.Headers {
-		rules = append(rules, desiredRule{role: roleRuleHeader, key: predicate(fmt.Sprintf("header-%d", index)),
-			ruleType: l7policies.TypeHeader, compareType: l7policies.CompareTypeEqual,
-			header: header.Name, value: header.Value})
+		rules = append(rules, desiredRule{role: role, key: key, ruleType: l7policies.RuleType(predicate.Type),
+			compareType: l7policies.CompareType(predicate.Comparison), header: predicate.HeaderName, value: predicate.Value})
 	}
 	return rules
 }

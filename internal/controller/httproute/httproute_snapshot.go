@@ -112,21 +112,11 @@ func (r *Reconciler) buildRouteValidationSnapshot(
 	expectedGateway *gatewayv1.Gateway,
 	purpose routeSnapshotPurpose,
 ) (routeValidationSnapshot, error) {
-	return r.buildRouteValidationSnapshotFromInputs(ctx, expectedRoute, expectedGateway, purpose, nil)
-}
-
-func (r *Reconciler) buildRouteValidationSnapshotFromInputs(
-	ctx context.Context,
-	expectedRoute *gatewayv1.HTTPRoute,
-	expectedGateway *gatewayv1.Gateway,
-	purpose routeSnapshotPurpose,
-	inputs *routeModelInputs,
-) (routeValidationSnapshot, error) {
 	snapshot, parent, err := r.observeRouteValidationSnapshot(ctx, expectedRoute, expectedGateway, purpose)
 	if err != nil || snapshot.disposition == routeValidationGatewayPending {
 		return snapshot, err
 	}
-	return r.completeRouteValidationSnapshot(ctx, snapshot, parent, purpose, inputs)
+	return r.completeRouteValidationSnapshot(ctx, snapshot, parent, purpose)
 }
 
 func (r *Reconciler) observeRouteValidationSnapshot(
@@ -154,21 +144,22 @@ func (r *Reconciler) completeRouteValidationSnapshot(
 	snapshot routeValidationSnapshot,
 	parent managedRouteParent,
 	purpose routeSnapshotPurpose,
-	inputs *routeModelInputs,
 ) (routeValidationSnapshot, error) {
-	if inputs == nil {
-		routes, err := r.liveGraphRoutes(ctx, controller.GatewayIdentity(r.Config, snapshot.gateway))
-		if err != nil {
-			return routeValidationSnapshot{}, err
-		}
-		inputs, err = collectRouteModelInputs(ctx, r.APIReader, snapshot.gateway, routes)
-		if err != nil {
-			return routeValidationSnapshot{}, err
-		}
-	}
-	selection, desired, err := r.selectAndBuildRouteModel(ctx, snapshot, parent, purpose, inputs)
+	routes, err := r.liveGraphRoutes(ctx, controller.GatewayIdentity(r.Config, snapshot.gateway))
 	if err != nil {
 		return routeValidationSnapshot{}, err
+	}
+	inputs, err := collectRouteModelInputs(ctx, r.APIReader, snapshot.gateway, routes)
+	if err != nil {
+		return routeValidationSnapshot{}, err
+	}
+	selection, err := r.selectRouteModel(snapshot, parent, purpose, inputs)
+	if err != nil {
+		return routeValidationSnapshot{}, err
+	}
+	desired, err := r.buildRouteModelFromInputs(ctx, r.APIReader, snapshot.route, snapshot.gateway, inputs)
+	if err != nil {
+		return routeValidationSnapshot{}, routeSnapshotReadError(purpose, err)
 	}
 	snapshot.selection = selection
 	snapshot.desired = desired
@@ -268,29 +259,34 @@ func (r *Reconciler) validateRouteSnapshotParent(
 	return parent, nil
 }
 
-func (r *Reconciler) selectAndBuildRouteModel(
-	ctx context.Context,
+func (r *Reconciler) selectRouteModel(
 	snapshot routeValidationSnapshot,
 	parent managedRouteParent,
 	purpose routeSnapshotPurpose,
 	inputs *routeModelInputs,
-) (routeSelectionSnapshot, cloud.RouteSpec, error) {
+) (routeSelectionSnapshot, error) {
 	if err := validateRuntimeRouteProfile(snapshot.route); err != nil {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, routeSnapshotReadError(purpose, err)
+		return routeSelectionSnapshot{}, routeSnapshotReadError(purpose, err)
 	}
 	structurallySupported := structurallySupportedRoute(snapshot.route)
 	if !structurallySupported && purpose == routeSnapshotForBinding {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, errHTTPRouteChanged
+		return routeSelectionSnapshot{}, errHTTPRouteChanged
 	}
 	topology, err := controller.StoredGatewayTopology(r.Config, snapshot.gateway)
 	if err != nil {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, err
+		return routeSelectionSnapshot{}, err
 	}
 	evaluate := func(route *gatewayv1.HTTPRoute) (routeSlotDecision, error) {
+		if err := r.validateRouteCapabilities(route); err != nil {
+			return routeSlotDecision{rejection: err}, nil
+		}
 		for _, candidate := range inputs.logical.Routes {
 			if candidate.Source.UID == route.UID && !hasAcceptedAttachment(candidate.Parents) {
 				return routeSlotDecision{rejection: newRouteBuildError(routeErrorNotAllowed, "no listener accepts the Route")}, nil
 			}
+		}
+		if isRedirectRule(route.Spec.Rules[0]) {
+			return routeSlotDecision{canReserve: true}, nil
 		}
 		reference := route.Spec.Rules[0].BackendRefs[0]
 		namespace := route.Namespace
@@ -305,26 +301,21 @@ func (r *Reconciler) selectAndBuildRouteModel(
 		decision, _ := evaluate(snapshot.route)
 		selection.slot = decision
 		if !decision.canReserve {
-			return routeSelectionSnapshot{}, cloud.RouteSpec{}, routeSnapshotRejection(purpose, decision.rejection)
+			return routeSelectionSnapshot{}, routeSnapshotRejection(purpose, decision.rejection)
 		}
 	}
 	selected, err := selectRouteCandidate(snapshot.route, parent, inputs.input.Routes, evaluate)
 	if err != nil {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, routeSnapshotReadError(purpose, err)
+		return routeSelectionSnapshot{}, routeSnapshotReadError(purpose, err)
 	}
 	selection.selected = selected
 	if !selected {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, routeSnapshotRejection(purpose, newRouteBuildError(
+		return routeSelectionSnapshot{}, routeSnapshotRejection(purpose, newRouteBuildError(
 			routeErrorUnsupported,
 			"only one HTTPRoute per Gateway is supported. An older route is already selected",
 		))
 	}
-
-	desired, err := r.buildRouteModelFromInputs(ctx, r.APIReader, snapshot.route, snapshot.gateway, inputs)
-	if err != nil {
-		return routeSelectionSnapshot{}, cloud.RouteSpec{}, routeSnapshotReadError(purpose, err)
-	}
-	return selection, desired, nil
+	return selection, nil
 }
 
 func (r *Reconciler) finishRouteBindingSnapshot(

@@ -71,6 +71,19 @@ func (p *Provider) buildDesiredGatewayGraph(spec cloud.GatewayGraphSpec) (desire
 		}
 	}
 	matches.assignPolicyPositions()
+	// Each rule contributes its first pending policy to the graph plan. Process
+	// lower positions first because Octavia clamps positions past the current end.
+	for _, rules := range desired.routes {
+		for _, rule := range rules {
+			sort.Slice(rule.policies, func(i, j int) bool {
+				a, b := rule.policies[i], rule.policies[j]
+				if a.position != b.position {
+					return a.position < b.position
+				}
+				return a.key.Listener.String() < b.key.Listener.String()
+			})
+		}
+	}
 	return desired, nil
 }
 
@@ -191,6 +204,10 @@ func (index *gatewayMatchIndex) validateRule(rule cloud.RouteRuleSpec) error {
 func (index *gatewayMatchIndex) addPolicies(identity Identity, policies []desiredPolicy) error {
 	for i := range policies {
 		policy := &policies[i]
+		if previous := index.policies[policy.key.Listener]; len(previous) != 0 &&
+			(previous[0].match.Redirect != nil) != (policy.match.Redirect != nil) {
+			return graphValidationError("forwarding and redirect actions cannot share a physical listener until Octavia preserves match precedence")
+		}
 		if _, err := identity.ChildTags(policy.role, policy.key); err != nil {
 			return graphValidationError(err.Error())
 		}
