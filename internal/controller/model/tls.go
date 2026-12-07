@@ -17,6 +17,7 @@ limitations under the License.
 package model
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 
@@ -31,13 +32,28 @@ import (
 // The containing Listener's hostname determines its logical SNI selection.
 type ListenerTLS struct {
 	Mode        gatewayv1.TLSModeType
-	Certificate Source
+	Secret      types.NamespacedName
+	Certificate CertificateRevision
+}
+
+// CertificateRevision identifies validated certificate material from one Secret.
+// A new Secret UID distinguishes replacement even when the chain is unchanged.
+type CertificateRevision struct {
+	SecretUID   types.UID
+	ChainSHA256 [sha256.Size]byte
+}
+
+// CertificateObservation holds only the result of validating a Secret payload.
+type CertificateObservation struct {
+	secret   types.NamespacedName
+	revision CertificateRevision
+	problem  string
 }
 
 // resolveListenerTLS validates an HTTPS listener against observed Secrets and
 // grants. Collectors must also check CertificateReferenceAllowed before reading
 // a Secret, and recheck authorization before publishing a graph.
-func resolveListenerTLS(namespace string, listener gatewayv1.Listener, secrets []corev1.Secret, grants []gatewayv1.ReferenceGrant) (*ListenerTLS, *Diagnostic) {
+func resolveListenerTLS(namespace string, listener gatewayv1.Listener, certificates map[string]*CertificateObservation, grants []gatewayv1.ReferenceGrant) (*ListenerTLS, *Diagnostic) {
 	if listener.Protocol != gatewayv1.HTTPSProtocolType {
 		return nil, &Diagnostic{
 			Condition: string(gatewayv1.ListenerConditionAccepted), Reason: string(gatewayv1.ListenerReasonUnsupportedProtocol),
@@ -65,17 +81,14 @@ func resolveListenerTLS(namespace string, listener gatewayv1.Listener, secrets [
 	if !supported {
 		return nil, invalidCertificate("certificate reference must select a core Secret")
 	}
-	for i := range secrets {
-		secret := &secrets[i]
-		if secret.Namespace != key.Namespace || secret.Name != key.Name || !secret.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if diagnostic := validateTLSSecret(secret); diagnostic != nil {
-			return nil, diagnostic
-		}
-		return &ListenerTLS{Mode: gatewayv1.TLSModeTerminate, Certificate: source(secret)}, nil
+	observed := certificates[key.String()]
+	if observed == nil || observed.secret != key {
+		return nil, invalidCertificate("certificate Secret was not found")
 	}
-	return nil, invalidCertificate("certificate Secret was not found")
+	if observed.problem != "" {
+		return nil, invalidCertificate(observed.problem)
+	}
+	return &ListenerTLS{Mode: gatewayv1.TLSModeTerminate, Secret: key, Certificate: observed.revision}, nil
 }
 
 // CertificateSecretReference normalizes a core Secret reference for indexed
@@ -99,24 +112,46 @@ func CertificateReferenceAllowed(namespace string, reference gatewayv1.SecretObj
 	}, grants)
 }
 
-func validateTLSSecret(secret *corev1.Secret) *Diagnostic {
+// ObserveCertificate validates an authorized Secret at read time. Several
+// listeners can use the result without retaining or reparsing the private key.
+func ObserveCertificate(secret *corev1.Secret) *CertificateObservation {
+	if !secret.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	observed := &CertificateObservation{secret: types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}}
+	observed.revision, observed.problem = certificateRevision(secret)
+	return observed
+}
+
+func certificateRevision(secret *corev1.Secret) (CertificateRevision, string) {
+	if secret.UID == "" {
+		return CertificateRevision{}, "certificate Secret has no UID"
+	}
 	if secret.Type != corev1.SecretTypeTLS {
-		return invalidCertificate("certificate Secret must have type kubernetes.io/tls")
+		return CertificateRevision{}, "certificate Secret must have type kubernetes.io/tls"
 	}
 	certificate, key := secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey]
 	if len(certificate) == 0 || len(key) == 0 {
-		return invalidCertificate("certificate Secret must contain tls.crt and tls.key")
+		return CertificateRevision{}, "certificate Secret must contain tls.crt and tls.key"
 	}
 	pair, err := tls.X509KeyPair(certificate, key)
 	if err != nil {
-		return invalidCertificate("certificate Secret contains an invalid certificate or private key, or they do not match")
+		return CertificateRevision{}, "certificate Secret contains an invalid certificate or private key, or they do not match"
 	}
-	for _, der := range pair.Certificate {
-		if _, err := x509.ParseCertificate(der); err != nil {
-			return invalidCertificate("certificate Secret contains an invalid certificate chain")
+	// X509KeyPair has already parsed the leaf and checked its key. Hash the
+	// ordered, self-delimiting DER certificates so PEM formatting is immaterial.
+	chain := sha256.New()
+	for i, der := range pair.Certificate {
+		if i > 0 {
+			if _, err := x509.ParseCertificate(der); err != nil {
+				return CertificateRevision{}, "certificate Secret contains an invalid certificate chain"
+			}
 		}
+		_, _ = chain.Write(der)
 	}
-	return nil
+	revision := CertificateRevision{SecretUID: secret.UID}
+	copy(revision.ChainSHA256[:], chain.Sum(nil))
+	return revision, ""
 }
 
 func invalidCertificate(message string) *Diagnostic {

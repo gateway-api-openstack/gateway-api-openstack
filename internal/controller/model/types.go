@@ -37,7 +37,7 @@ type Input struct {
 	Services        []corev1.Service
 	EndpointSlices  []discoveryv1.EndpointSlice
 	ReferenceGrants []gatewayv1.ReferenceGrant
-	Secrets         []corev1.Secret
+	Certificates    map[string]*CertificateObservation
 }
 
 // Source identifies the exact Kubernetes revision that contributed a model.

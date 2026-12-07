@@ -108,7 +108,7 @@ func compileListeners(input Input) []Listener {
 		}
 		if listener.Protocol == gatewayv1.HTTPSProtocolType && len(compiled.Diagnostics) == 0 {
 			var diagnostic *Diagnostic
-			compiled.TLS, diagnostic = resolveListenerTLS(gateway.Namespace, listener, input.Secrets, input.ReferenceGrants)
+			compiled.TLS, diagnostic = resolveListenerTLS(gateway.Namespace, listener, input.Certificates, input.ReferenceGrants)
 			if diagnostic != nil {
 				compiled.Diagnostics = append(compiled.Diagnostics, *diagnostic)
 			}
