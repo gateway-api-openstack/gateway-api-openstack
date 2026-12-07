@@ -25,27 +25,29 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/audit"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	openstackidentity "github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/identity"
+	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 )
 
 const (
-	auditReasonExactBinding          = "ExactBinding"
-	auditReasonNoBinding             = "NoBinding"
-	auditReasonStaleUID              = "StaleUID"
-	auditReasonInvalidIdentity       = "InvalidIdentity"
-	auditReasonProjectMismatch       = "ProjectMismatch"
-	auditReasonProjectNotReported    = "ProjectNotReported"
-	auditReasonParentMismatch        = "ParentMismatch"
-	auditReasonMissingParent         = "MissingParent"
-	auditReasonMissingGatewayBinding = "MissingGatewayBinding"
-	auditReasonObservationChanged    = "ObservationChanged"
-	auditReasonParentNotObserved     = "ParentNotObserved"
-	auditReasonDuplicateIdentity     = "DuplicateIdentity"
-	auditReasonDetachedFloatingIP    = "DetachedFloatingIP"
-	auditReasonUnattributed          = "UnattributedDescription"
-	auditReasonProviderNotReported   = "ProviderNotReported"
-	auditReasonMissingBackendPool    = "MissingBackendPool"
-	auditReasonParentConflict        = "ParentConflict"
-	auditReasonParentUnresolved      = "ParentUnresolved"
+	auditReasonExactBinding           = "ExactBinding"
+	auditReasonNoBinding              = "NoBinding"
+	auditReasonStaleUID               = "StaleUID"
+	auditReasonInvalidIdentity        = "InvalidIdentity"
+	auditReasonProjectMismatch        = "ProjectMismatch"
+	auditReasonProjectNotReported     = "ProjectNotReported"
+	auditReasonParentMismatch         = "ParentMismatch"
+	auditReasonMissingParent          = "MissingParent"
+	auditReasonMissingGatewayBinding  = "MissingGatewayBinding"
+	auditReasonObservationChanged     = "ObservationChanged"
+	auditReasonParentNotObserved      = "ParentNotObserved"
+	auditReasonDuplicateIdentity      = "DuplicateIdentity"
+	auditReasonDetachedFloatingIP     = "DetachedFloatingIP"
+	auditReasonUnattributed           = "UnattributedDescription"
+	auditReasonProviderNotReported    = "ProviderNotReported"
+	auditReasonMissingBackendPool     = "MissingBackendPool"
+	auditReasonUnverifiedPolicyAction = "UnverifiedPolicyAction"
+	auditReasonParentConflict         = "ParentConflict"
+	auditReasonParentUnresolved       = "ParentUnresolved"
 )
 
 type classifiedAuditCandidate struct {
@@ -174,16 +176,26 @@ func classifyAuditCandidate(
 		}
 	}
 	if candidate.resourceType == auditTypeL7Policy {
-		if candidate.redirectPoolID == "" {
+		if candidate.redirectPoolID == "" && candidate.policyAction == string(l7policies.ActionRedirectToPool) {
 			return auditFinding(finding, audit.DispositionUnresolved, auditReasonMissingBackendPool,
 				"L7 policy does not report its redirect pool")
 		}
-		if !auditCandidateExists(candidates, auditTypePool, candidate.redirectPoolID) {
-			return auditFinding(finding, audit.DispositionUnresolved, auditReasonMissingBackendPool,
-				"L7 policy redirect pool is not present in the scoped inventory")
+		if candidate.redirectPoolID != "" {
+			if !auditCandidateExists(candidates, auditTypePool, candidate.redirectPoolID) {
+				return auditFinding(finding, audit.DispositionUnresolved, auditReasonMissingBackendPool,
+					"L7 policy redirect pool is not present in the scoped inventory")
+			}
+			if err := validateAuditPolicyPool(candidates, candidate, candidate.redirectPoolID); err != nil {
+				return auditFinding(finding, audit.DispositionOwnershipConflict, auditReasonParentMismatch, err.Error())
+			}
 		}
-		if err := validateAuditPolicyPool(candidates, candidate, candidate.redirectPoolID); err != nil {
-			return auditFinding(finding, audit.DispositionOwnershipConflict, auditReasonParentMismatch, err.Error())
+		// A response policy has no backend pool. This classification proves
+		// ownership and parentage, not support for programming its action.
+		switch l7policies.Action(candidate.policyAction) {
+		case l7policies.ActionRedirectToPool, l7policies.ActionReject, l7policies.ActionRedirectPrefix:
+		default:
+			return auditFinding(finding, audit.DispositionUnresolved, auditReasonUnverifiedPolicyAction,
+				"L7 policy action is missing or outside the verified audit model")
 		}
 	}
 

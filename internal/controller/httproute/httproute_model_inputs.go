@@ -84,26 +84,40 @@ func (inputs *routeModelInputs) endpointSlices(key types.NamespacedName) []disco
 	return result
 }
 
-// selectedRoute applies the existing single-route programming boundary after
-// the complete logical model is built. It never drops a selected rule or backend.
-func (inputs *routeModelInputs) selectedRoute(route *gatewayv1.HTTPRoute) model.Gateway {
+// admittedRoutes restricts the observed inventory to the admitted set without
+// changing the shared model. Lowering this set together preserves match order
+// across Routes and rules. Admission remains the caller's responsibility.
+func (inputs *routeModelInputs) admittedRoutes(routes []*gatewayv1.HTTPRoute) (model.Gateway, error) {
+	admitted := make(map[types.UID]types.NamespacedName, len(routes))
+	for _, route := range routes {
+		if _, duplicate := admitted[route.UID]; duplicate {
+			return model.Gateway{}, fmt.Errorf("duplicate admitted HTTPRoute UID %s", route.UID)
+		}
+		admitted[route.UID] = client.ObjectKeyFromObject(route)
+	}
+	contains := func(source model.Source) bool {
+		key, found := admitted[source.UID]
+		return found && key.Namespace == source.Namespace && key.Name == source.Name
+	}
 	logical := inputs.logical
 	logical.Routes = nil
 	for _, candidate := range inputs.logical.Routes {
-		if candidate.Source.UID == route.UID && candidate.Source.Namespace == route.Namespace && candidate.Source.Name == route.Name {
-			logical.Routes = []model.Route{candidate}
-			break
+		if contains(candidate.Source) {
+			logical.Routes = append(logical.Routes, candidate)
 		}
+	}
+	if len(logical.Routes) != len(admitted) {
+		return model.Gateway{}, errHTTPRouteChanged
 	}
 	logical.Listeners = slices.Clone(logical.Listeners)
 	for i := range logical.Listeners {
 		listener := &logical.Listeners[i]
 		listener.Rules = nil
 		for _, rule := range inputs.logical.Listeners[i].Rules {
-			if rule.Route.UID == route.UID && rule.Route.Namespace == route.Namespace && rule.Route.Name == route.Name {
+			if contains(rule.Route) {
 				listener.Rules = append(listener.Rules, rule)
 			}
 		}
 	}
-	return logical
+	return logical, nil
 }

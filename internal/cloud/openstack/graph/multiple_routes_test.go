@@ -61,6 +61,96 @@ func TestGatewayGraphAssignsGlobalPolicyPositions(t *testing.T) {
 	}
 }
 
+func TestGatewayGraphConvergesWithInterleavedPolicyPositions(t *testing.T) {
+	first := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}
+	second := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 8080}
+	for _, test := range []struct {
+		name      string
+		configure func(*cloud.GatewayGraphSpec)
+		positions map[int]map[int]string
+	}{
+		{
+			name: "reversed match priorities",
+			configure: func(spec *cloud.GatewayGraphSpec) {
+				spec.Routes[0].Spec.Rules[0].Matches = []cloud.RouteMatchSpec{
+					{Listener: first, Priority: 1, MatchIndex: 1, PathType: cloud.PathMatchPrefix, PathValue: "/api"},
+					{Listener: first, Priority: 0, MatchIndex: 0, PathType: cloud.PathMatchPrefix, PathValue: "/api/private"},
+				}
+			},
+			positions: map[int]map[int]string{80: {1: "/api/private", 2: "/api/private/", 3: "/api", 4: "/api/"}},
+		},
+		{
+			name: "different listener orders",
+			configure: func(spec *cloud.GatewayGraphSpec) {
+				spec.Gateway.Spec.Listeners = []cloud.ListenerSpec{{Key: first}, {Key: second}}
+				a := spec.Routes[0]
+				a.Spec.Identity.RouteName, a.Spec.Identity.RouteUID = "a", "a-uid"
+				a.Spec.Rules[0].Matches = []cloud.RouteMatchSpec{
+					{Listener: first, Priority: 0, PathType: cloud.PathMatchPrefix, PathValue: "/api/private"},
+					{Listener: second, Priority: 1, PathType: cloud.PathMatchPrefix, PathValue: "/api"},
+				}
+				z := a
+				z.Spec.Identity.RouteName, z.Spec.Identity.RouteUID = "z", "z-uid"
+				z.Spec.Rules = slices.Clone(a.Spec.Rules)
+				z.Spec.Rules[0].Matches = []cloud.RouteMatchSpec{
+					{Listener: first, Priority: 1, PathType: cloud.PathMatchPrefix, PathValue: "/api"},
+					{Listener: second, Priority: 0, PathType: cloud.PathMatchPrefix, PathValue: "/api/private"},
+				}
+				spec.Routes = []cloud.RouteGraphNode{a, z}
+			},
+			positions: map[int]map[int]string{
+				80:   {1: "/api/private", 2: "/api/private/", 3: "/api", 4: "/api/"},
+				8080: {1: "/api/private", 2: "/api/private/", 3: "/api", 4: "/api/"},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity := safetyTestIdentity(t)
+			spec := completeGraphSpec(identity)
+			spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
+			test.configure(&spec)
+			server := newKeyedGraphServer(t, identity)
+			convergeKeyedGraph(t, server, spec)
+
+			positions := make(map[int]map[int]string)
+			for id, policy := range server.items["l7policies"] {
+				listener := server.items["listeners"][policy["listener_id"].(string)]
+				port, position := int(listener["protocol_port"].(float64)), int(policy["position"].(float64))
+				ruleID := server.find("rules", func(rule map[string]any) bool {
+					return rule["l7policy_id"] == id && rule["type"] == "PATH"
+				})
+				if ruleID == "" || policy["admin_state_up"] != true {
+					t.Fatalf("policy %s is not ready: %#v", id, policy)
+				}
+				if positions[port] == nil {
+					positions[port] = make(map[int]string)
+				}
+				if _, duplicate := positions[port][position]; duplicate {
+					t.Fatalf("listener %d has duplicate policy position %d", port, position)
+				}
+				positions[port][position] = server.items["rules"][ruleID]["value"].(string)
+			}
+			if !reflect.DeepEqual(positions, test.positions) {
+				t.Fatalf("policy positions = %#v, want %#v", positions, test.positions)
+			}
+
+			before := server.mutations
+			slices.Reverse(spec.Gateway.Spec.Listeners)
+			slices.Reverse(spec.Routes)
+			for i := range spec.Routes {
+				slices.Reverse(spec.Routes[i].Spec.Rules)
+				for j := range spec.Routes[i].Spec.Rules {
+					slices.Reverse(spec.Routes[i].Spec.Rules[j].Matches)
+				}
+			}
+			convergeKeyedGraph(t, server, spec)
+			if server.mutations != before {
+				t.Fatalf("reordering inputs caused %d mutations", server.mutations-before)
+			}
+		})
+	}
+}
+
 func TestGatewayGraphRejectsInvalidPriorityBeforeCloudReads(t *testing.T) {
 	for _, priority := range []int{-1, 7} {
 		t.Run(fmt.Sprint(priority), func(t *testing.T) {

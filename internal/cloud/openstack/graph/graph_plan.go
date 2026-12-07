@@ -24,6 +24,7 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/octavia"
+	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/listeners"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/loadbalancers"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/floatingips"
@@ -43,6 +44,9 @@ func (p *Provider) buildGatewayGraphPlan(desired desiredGatewayGraph, actual obs
 			result.Routes = append(result.Routes, cloud.RouteGraphResult{Identity: node.Spec.Identity, Result: cloud.RouteResult{Outcome: result.Outcome}})
 		}
 		return plan, result, nil
+	}
+	if err := validatePreservedPolicyActions(desired, actual.routes); err != nil {
+		return nil, result, err
 	}
 	plan, err := buildGatewayPrerequisitePlan(desired, actual)
 	if err != nil {
@@ -98,6 +102,36 @@ func (p *Provider) buildGatewayGraphPlan(desired desiredGatewayGraph, actual obs
 		result.Outcome = result.Gateway.Outcome
 	}
 	return plan, result, nil
+}
+
+// A preserved fragment has no fresh desired model. Its observed action cannot
+// be combined with a different action type on the same physical listener.
+func validatePreservedPolicyActions(desired desiredGatewayGraph, actual observedRoutes) error {
+	actions := make(map[cloud.ListenerKey]string)
+	for _, routes := range desired.routes {
+		for _, route := range routes {
+			for _, policy := range route.policies {
+				action := string(l7policies.ActionRedirectToPool)
+				if policy.match.Redirect != nil {
+					action = string(l7policies.ActionRedirectPrefix)
+				}
+				actions[policy.key.Listener] = action
+			}
+		}
+	}
+	for _, node := range desired.spec.Routes {
+		if node.Disposition != cloud.GraphPreserve {
+			continue
+		}
+		for _, rule := range actual[node.Spec.Identity.RouteUID] {
+			for _, policy := range rule.policies {
+				if action, present := actions[policy.key.Listener]; present && action != policy.policy.Action {
+					return graphValidationError("preserved and desired policies use incompatible action types on one listener")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 type listenerUsage struct {

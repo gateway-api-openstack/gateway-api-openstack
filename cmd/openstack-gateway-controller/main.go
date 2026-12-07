@@ -169,6 +169,7 @@ func run(ctx context.Context) error {
 		OperationTimeout: operationTimeout,
 		PollInterval:     pollInterval,
 	})
+	controllerConfig.SupportsHTTPRedirects = openStackProvider.SupportsHTTPRedirects()
 	if err := controller.SetupIndexes(ctx, manager.GetFieldIndexer(), controllerConfig); err != nil {
 		return fmt.Errorf("set up controller field indexes: %w", err)
 	}

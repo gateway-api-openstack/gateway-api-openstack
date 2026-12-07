@@ -112,7 +112,11 @@ func ReadyGraphResult(spec cloud.GatewayGraphSpec) cloud.GatewayGraphResult {
 		component := cloud.RouteReadyResult(cloud.RouteState{})
 		if route.Disposition == cloud.GraphEnsure {
 			for _, rule := range route.Spec.Rules {
-				component.State.Rules = append(component.State.Rules, cloud.RouteRuleState{Index: rule.Index, PoolID: fmt.Sprintf("pool-%d", rule.Index+1)})
+				state := cloud.RouteRuleState{Index: rule.Index}
+				if len(rule.Matches) == 0 || rule.Matches[0].Redirect == nil {
+					state.PoolID = fmt.Sprintf("pool-%d", rule.Index+1)
+				}
+				component.State.Rules = append(component.State.Rules, state)
 			}
 		}
 		result.Routes = append(result.Routes, cloud.RouteGraphResult{Identity: route.Spec.Identity, Result: component})
