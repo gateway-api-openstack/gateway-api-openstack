@@ -62,14 +62,43 @@ Keep a pull request focused.
 A refactor should normally be separate from a behavior change, especially in reconciliation, finalization, and ownership code.
 Add the Apache 2.0 boilerplate from `hack/boilerplate` to new Go files.
 
-Follow the dependency boundaries in the [development layout guide](docs/development-layout.md).
-Keep Kubernetes reconciliation in controller packages and Gophercloud calls in the OpenStack adapter.
-
 When a reconciler starts reading or writing another Kubernetes resource, update both its RBAC markers and `config/rbac/cluster_role.yaml`.
 Preserve status fields owned by other controllers.
 
 Every cloud lifecycle change should cover the relevant create, converged no-op, restart, partial graph, external deletion, drift, ownership conflict, and repeated deletion cases.
 Count mutating provider calls where a minimal diff is part of the contract.
+
+## Package layout
+
+The command packages wire dependencies.
+The controller packages read Kubernetes objects, build desired state, and update status.
+Gateway and HTTPRoute reconciliation use the same writer in `internal/controller/graph`, which serializes cloud changes for each Gateway UID.
+Keep request state in a reconciliation scope and patch owned fields at the end of the request.
+Use indexed event handlers to find affected objects and check ownership again in the writer before a mutation.
+
+`internal/cloud` defines the desired graph and provider interfaces without Kubernetes or SDK types.
+The OpenStack adapter in `internal/cloud/openstack` owns Gophercloud clients, observation, and mutation planning.
+Its `octavia` and `neutron` packages implement service operations.
+Its inventory and diagnostics packages expose read-only observations.
+See the [architecture](docs/design/architecture.md) for how these boundaries protect ownership and recovery.
+
+Keep unit tests and benchmarks beside the code they exercise.
+Use the [Cluster API reconciler](https://github.com/kubernetes-sigs/cluster-api/blob/main/core/reconcilers/cluster/cluster_controller.go) as a reference for scopes and deferred patching, and [Cluster API Provider OpenStack](https://github.com/kubernetes-sigs/cluster-api-provider-openstack/tree/78ef68d5853a85e48e6f6bf69a353b3a1d073526/pkg/cloud/services) for service boundaries.
+
+### Measure reconciliation changes
+
+Run these benchmarks on the same machine and Go toolchain before and after the change.
+
+```sh
+go test -run '^$' -bench BenchmarkNodePortModel -benchmem ./internal/controller/httproute
+go test -run '^$' -bench 'Benchmark(Node|EndpointSlice)EventFanout' -benchmem ./internal/controller/httproute
+go test -run '^$' -bench BenchmarkWriterCoordination -benchmem ./internal/controller/graph
+go test -run '^$' -bench BenchmarkGatewayGraphCalculation -benchmem ./internal/cloud/openstack/graph
+```
+
+The benchmarks measure model calculation, event handling, and writer coordination.
+Measure rate limiter wait, Octavia pending duration, and traffic recovery in the target environment before increasing concurrency.
+See [Kubernetes events and measurements](docs/design/architecture.md#kubernetes-events-and-measurements) for the controller metrics.
 
 ## Open a pull request
 

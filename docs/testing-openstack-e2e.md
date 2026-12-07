@@ -67,10 +67,7 @@ Run any NodePort diagnostic from the relevant network, then verify the complete 
 
 ## Validate changes incrementally
 
-Use a small Phase 4 baseline before extending the live controller graph, then verify each Phase 5 feature as it becomes available.
-Waiting for every Phase 4 exit check would delay independent development.
-Waiting until all Phase 5 code is written would make network failures and controller regressions harder to distinguish.
-Local implementation and tests for an accepted design can proceed while the live environment is being prepared.
+Verify each change against a working traffic path.
 See the [development sequence](../ROADMAP.md#develop-and-verify-one-feature-at-a-time) for design and upstream API prerequisites.
 
 Start with the current revision on an approved existing Octavia environment and one Gateway load balancer.
@@ -87,7 +84,7 @@ Select subsequent coverage by the boundary being changed:
 | NodePort member selection or endpoint handling | Add `scenarios.memberTransitions` with two workers to verify traffic and preservation of surviving member and parent resource identities. Local permits an approved shared project run. Shared Cluster runs require the network test opt-in and two pinned workers. |
 | Referenced security or address handling | Add the relevant existing group settings or explicitly approved Floating IP scenarios. Rule repair and quota faults still need a separate reviewed test mechanism. |
 | Direct endpoint forwarding | Select Endpoint mode and `scenarios.endpointBackends` after approving the Pod network path. Verify ClusterIP, headless, and manually managed EndpointSlice backends. |
-| Listener and reference handling | Add `scenarios.httpRouting` for shared-port listeners, same-Gateway parent changes, invalid listener isolation, and Service ReferenceGrant transitions. |
+| Listener and reference handling | Add `scenarios.httpRouting` for listener port changes, hostname and path matching, same-Gateway parent changes, invalid listener isolation, and Service ReferenceGrant transitions. |
 | Fixed-hostname redirects | Add `scenarios.httpRedirect` with Octavia API version 2.9 or later to verify 301 and 302, retained path and query, pool-free ownership, and restoration of forwarding on the same Gateway. |
 | Certificate ownership | Use a separate design experiment to prove safe Barbican creation and discovery. The E2E runner does not publish certificates. |
 | A new listener, route, reference, HTTP action, or TLS behavior | Add a reusable E2E scenario with the implementation. Verify requests, status, input changes, affected existing traffic, and cleanup, then run the applicable upstream tests. |
@@ -103,9 +100,7 @@ Keep at most one test load balancer active unless a case, such as simultaneous t
 Retain failed runs for the documented recovery procedure rather than starting overlapping tests.
 The shared-project restrictions below also apply during Phase 5 development.
 
-Earlier development runs covered owned Floating IP detachment and replacement and Local and Cluster member transitions, as recorded in the [compatibility evidence](providers/compatibility.md).
-Broader failure injection, actual Node lifecycle, simultaneous topology isolation, and recurring validation remain Phase 4 completion work.
-These gaps do not block independent local implementation.
+The [compatibility record](providers/compatibility.md#evidence-matrix) lists completed development checks and outstanding live evidence.
 After individual features pass, verify their combinations and follow the [conformance guide](testing-conformance.md#prepare-the-suite) for the full profile.
 
 ## Prepare one configuration file
@@ -283,15 +278,30 @@ Validate each traffic policy separately when making a support claim.
 ### Exercise HTTP listener and reference changes
 
 Set `scenarios.httpRouting: true` with both `kubernetes.expectedAPIServer` and `kubernetes.expectedClusterUID`.
-The scenario reuses one Gateway and its existing physical listener port.
-It adds logical hostnames, exact headers and match alternatives, and an unsupported listener, then checks parent status, traffic, and unchanged load balancer, listener, and Floating IP identities.
+The scenario reuses one Gateway and first adds logical listeners on its existing port.
+It checks hostnames, exact headers, match alternatives, and isolation of an unsupported listener through parent status and HTTP traffic.
 Removing one section ParentRef must preserve the other section's traffic.
-This covers several parents on the same Gateway, not simultaneous Gateway graphs.
+For a Route with parents on different Gateways, use the [operator procedure](#operator-driven-validation).
+
+Wildcard hostname checks accept one or several labels before the suffix and reject the bare suffix and unrelated hostnames.
+PathPrefix checks accept `/echo` and `/echo/child` for `/echo` and reject `/echoes`.
+
+The scenario then adds a physical HTTP listener on port `8080` alongside port `80`, replaces `8080` with `8081`, and restores the original listener set.
+Requests verify that each hostname forwards only through its intended port.
+Both listeners use the same Route rule and share its pool, health monitor, and members.
+The test preserves the original load balancer, listener, Floating IP, pool, health monitor, and member IDs and confirms that the replaced listener is absent.
+Approve the listener and L7 resource changes before execution.
+Allow up to three physical listeners during replacement, one pool, one health monitor, and two members for a two-worker run.
+
+Referenced frontend security groups must already allow approved runner traffic on ports `80`, `8080`, and `8081`.
+With `OctaviaManaged` frontend security, Octavia owns the load balancer security groups and manages listener ingress.
 
 The scenario then replaces the Route in a run-owned namespace and exercises namespace selection and a Service ReferenceGrant through deny, allow, revoke, and allow again.
+Revoking access to the active Service must stop forwarding.
+The required HTTP 500 response remains unverified.
+For a second backend with weight zero, it adds and revokes a grant and creates a selectorless ClusterIP Service.
+At each change, it checks the Route's reference status, sends a request through the VIP to the active backend, and verifies that the owned OpenStack resources keep their IDs.
 It restores the original Route before later recovery checks and includes temporary objects in normal cleanup.
-It checks that unauthorized requests stop forwarding, without claiming the required HTTP 500 response is implemented.
-Approve the additional L7 resource changes even though the scenario adds no load balancer.
 
 ### Exercise fixed-hostname redirects
 
@@ -300,6 +310,8 @@ Keep any higher version required by the class configuration.
 The scenario changes the existing Route from forwarding to a 301 redirect, changes the target hostname and response to 302, and restores forwarding.
 It verifies `Location`, escaped path and query preservation, unchanged Gateway infrastructure, and the absence of pools, members, and health monitors during redirect operation.
 The client never follows the redirect or connects to the target hostname.
+Set `scenarios.httpRedirectPrecedence: true` to add a more specific rule, check which redirect wins, and remove it to check that the broader rule still serves traffic.
+This option temporarily uses one additional L7 policy and up to two L7 rules on the same load balancer.
 Normal finalization checks cover removal of the graph.
 
 This scenario creates no additional load balancer, but recreates the forwarding backend resources when restoring the Route.
@@ -321,12 +333,22 @@ scenarios:
 ```
 
 Provide both cluster identity fields and an approved Amphora-to-Pod network path before starting.
+The path must also carry traffic and health checks for the replacement Pod address.
 Omit `externalTrafficPolicy`, worker backend security groups, and the shared NodePort network test opt-in.
 Do not combine this profile with `memberTransitions` or `localLifecycle`, which test worker NodePort behavior.
 The Node selector controls workload placement rather than cloud member selection.
 
 Endpoint mode uses a ClusterIP Service for the foundation checks.
-The optional scenario reuses those Pods through headless and manually managed EndpointSlice Services, checks endpoint termination and restoration, and restores the initial backend before recovery tests.
+The optional scenario reuses those Pods through a headless Service and then a selectorless Service with a manually managed EndpointSlice.
+Both Pod members must pass the HTTP health monitor before the draining check begins.
+A terminating endpoint with `serving: true` must retain its member ID at weight `0`.
+The test then sets `serving: false`, waits for that member's removal, and restores the ready endpoint with a positive weight.
+The restored member must pass the health monitor again.
+It preserves unaffected member and parent resource IDs and checks HTTP traffic while another backend remains ready and after restoration.
+The scenario restores the initial backend before recovery tests.
+For Pod replacement, the test deletes one Pod of the run-owned Deployment and requires its replacement to have a different UID and IPv4 address.
+It checks the named Service target port against the EndpointSlice port and Octavia member port, and sends a request through the VIP that must reach the new Pod.
+Enable `httpRouting` in the same run to exercise listener replacement on this network before the foundation recovery and cleanup checks.
 It uses the same load balancer and does not modify tenant routing, security groups, user Services, or existing EndpointSlices.
 A local helper test does not establish that the selected CNI and return path work in OpenStack.
 
@@ -475,13 +497,14 @@ It requires the OpenStack mutation counter to remain unchanged and the Octavia G
 
 The optional network scenarios inject only the approved owned-FIP detachment or deletion.
 The runner does not inject quota, timeout, rate limiting, Octavia failure, blocked finalization, or referenced-security rule faults.
-Keep those rows `Not run` unless a separate, reviewed mechanism exercises them in a dedicated project.
+Keep these rows `Not run` in the automatic report.
+Record client fault tests separately. Use a dedicated project for quota changes and an isolated Octavia deployment for service outages.
 Unit, adapter, or envtest coverage does not turn an OpenStack E2E row into a pass.
 
 ## Operator-driven validation
 
-The following procedures cover the remaining Phase 4 checks without adding a general fault injector to the runner.
-They are separate manual validations and do not change the runner's `Not run` results.
+Use these procedures for checks that require an operator or additional cloud resources.
+Record their results separately from the automatic E2E report.
 Use an operator-controlled installation and fixtures at the recorded revision, with the same exact project, controller, cluster, Gateway, and Route identities used by the ownership audit.
 Do not assume the automatic runner can pause or resume around these operations.
 
@@ -495,14 +518,63 @@ Retain the controller and bindings if finalization remains blocked.
 | --- | --- | --- |
 | Node readiness | On an approved worker in a dedicated test cluster, stop its kubelet long enough for real readiness loss. Keep a second worker available. | In Local NodePort mode, remove only the ineligible member, preserve the surviving member and parent IDs, and retain reachable traffic. Restart the kubelet and verify readiness and member restoration. Pod scaling alone does not cover this case. |
 | Worker replacement | Ask the cluster operator to replace one approved worker through its existing lifecycle manager. This requires separate VM creation and deletion approval. | Observe the old Node and member disappearing and the new eligible Node joining. Preserve the other worker and Gateway resources. Restore the intended worker count before cleanup. |
+| One HTTPRoute with two Gateways | Create two test Gateways and one HTTPRoute with a parent on each. Allow two concurrent load balancers. | Check both parent conditions, listener attachment counts, and HTTP responses at each VIP. Remove one parent and check that its forwarding resources disappear while the other parent retains its resource IDs and serves traffic. Delete the fixtures and audit both graphs. |
 | Simultaneous topologies | Use two approved, existing class topologies and allow at most two test load balancers. Create both Gateways concurrently. | Verify each graph uses its own topology and traffic path. Update and delete one while checking the other's traffic and resource IDs, then remove the second. Do not create networks or modify shared security groups. |
 | Owned child deletion | Stop only the test controller. Verify the child's full ownership and parent relationship, then delete one owned L7 rule or member. | Restart the controller and require recreation of only the missing child, unchanged sibling and parent IDs, restored traffic, and successful finalization. |
-| Blocked finalization | In a dedicated environment, make an endpoint fault mechanism return an error for DELETE of one verified test-owned resource. Delete its Gateway normally. | Keep finalizers and bindings, publish stable diagnostics, and bound retries. Remove the fault and verify graph absence before finalizer removal. Never remove a finalizer manually. |
+| Blocked finalization | Use an isolated test controller to return an error for DELETE of one verified test-owned load balancer. Delete its Gateway normally. | Keep finalizers and bindings, publish stable diagnostics, and bound retries. Remove the fault and verify graph absence before finalizer removal. Never remove a finalizer manually. |
 | API timeout and rate limiting | Scope an endpoint fault mechanism to the test controller's requests. Delay a selected response beyond its configured timeout or return HTTP 429 with `Retry-After`. | Measure retries and request spacing without load generation. An uncertain create must recover through ownership discovery. Restore normal responses and verify convergence without duplicate owned resources. Record these as injected API failures, not proof of a real cloud overload. |
-| Quota failure | In a dedicated project, have the operator temporarily restrict only the relevant quota while retaining a cleanup path. Attempt one owned resource creation. | Verify the redacted quota condition and slow recovery retries. Restore the quota and observe convergence. Do not exhaust a shared project's quota by allocating resources. |
-| Octavia failure | Use an operator-approved fault against only the test load balancer in an isolated deployment, or an endpoint mechanism returning a recorded failed resource state. | Verify the classified failure, stable diagnostics, and retained cleanup responsibility. Restore the service or response and follow the documented recovery outcome. Distinguish actual Octavia failure evidence from an injected status response. |
-| Referenced security repair | Use a dedicated test security group whose approved rule can be changed by the operator. Keep existing worker associations intact. | Verify the controller reports the missing prerequisite without writing security rules. Restore the approved rule and require traffic recovery without changing group IDs or foreign associations. |
+| Quota failure | In an empty dedicated project, set the load balancer quota to zero and create one Gateway. Raise the limit to one to allow recovery. To test Floating IP quota, restrict only that quota on a separate run. | Record the API error, condition and retry interval. Octavia can return HTTP 403 for either quota or authorization. Verify that the same Gateway recovers, then delete it and restore the original quota. |
+| Octavia service outage | In an isolated Octavia deployment, start with a programmed Gateway and one private VIP. Have the operator interrupt the selected service while a Route update is pending. | Observe API availability, the controller's diagnostics, and traffic through the existing VIP independently. Restore the service, verify that the pending update reaches the backend, and check cleanup. This case needs no second load balancer. |
+| Failed Octavia resource | In an isolated deployment, have the operator induce a provisioning failure on the test load balancer. | Confirm its `provisioning_status` is `ERROR`, record the controller diagnostic and traffic separately, and verify recovery or cleanup after the underlying fault is resolved. |
+| Referenced security repair | Remove the required NodePort rule from a test group, restore it, then detach and reattach only that group on one worker. Preserve all existing associations. | Check the HTTPRoute condition after each removal. After each repair, require the same member and load balancer to serve traffic. Other groups on the worker may still allow traffic while the prerequisite is missing. |
+| Backend traffic interruption | Give a dedicated backend port one security group with a single ingress rule that permits member traffic and health checks. Remove and restore that rule. | Use fresh VIP connections to observe the backend response, the loss of that response, and recovery. Check the member's operating status at each step and verify that the same backend process answers after repair. |
 | Gateway API bundle mismatch | In a dedicated test cluster, save the CRD metadata and change one bundle-version annotation to a mismatching value. | Require `SupportedVersion=False`, no provisioning or repair, and working finalization. Restore the annotation and verify recovery. This checks mismatch handling, not a real upgrade to another supported bundle. |
+
+### Client fault tests
+
+Build the test controller with `python3 test/e2e/lbfaults/build.py /path/to/test-controller`.
+The default scenario exercises load balancer recovery.
+Use `--scenario retry-after` for the HTTP 429 timing check or `--scenario fip-quota` for Floating IP allocation.
+Give it a fresh private directory in `GATEWAY_E2E_FAULT_DIR` and a `scope.json` that contains `openStackProjectID`, `clusterID`, `controller`, `gatewayNamespace`, `gatewayName`, and the fixture's actual `gatewayUID`.
+Use a dedicated controller name and a single Gateway.
+With the test writer stopped, confirm that the owned inventory is empty, create the Kubernetes fixture, and record the new Gateway UID.
+Start the test controller as the only writer for that controller name.
+
+#### Load balancer requests
+
+The test client uses a 350 ms request deadline and returns HTTP 429 on the next attempt.
+It then forwards one create to Octavia and discards the successful response before the controller receives it.
+Check the ownership discovery against an independent audit and the VIP response.
+During deletion, verify the Gateway binding and finalizer while the client returns HTTP 503, then write the verified load balancer ID to `release-delete` in the same directory.
+After finalization, check that the recorded load balancer is absent and the audit is empty.
+
+#### HTTP 429 retry timing
+
+Use one Gateway with a private VIP.
+The test transport returns HTTP 429 with `Retry-After: 2` on the first load balancer create so that the production client receives the header.
+The fixture immediately attempts to list load balancers scoped to the test Gateway through the same client.
+Check that the client holds this read locally and that the first request forwarded to Octavia and the next create both occur after the two seconds expire.
+Check that just one create reaches Octavia, that the Gateway serves the expected backend through the VIP, and that normal deletion leaves an empty ownership audit.
+
+#### Floating IP quota
+
+Use a class that allocates a Floating IP and a project with room for one test address.
+The test client returns a Neutron `OverQuota` response on allocation while other requests reach their usual endpoints.
+When the Gateway reports `Programmed=False` with reason `NoResources`, check the quota message and Warning Event.
+Verify that the load balancer still exists and that no Floating IP belongs to the Gateway or is attached to its VIP port.
+Independently verify the Gateway UID, VIP port, fixed VIP address, and external network.
+Check quota headroom again, then atomically publish those values as `gatewayUID`, `portID`, `fixedIP`, and `externalNetworkID` in `release-fip.json` in the private directory.
+Leave the Gateway unchanged while the controller retries.
+Verify that it publishes the one allocated address and serves the intended backend through it.
+After normal deletion, look up both recorded IDs and require an empty ownership audit.
+
+#### Interrupted runs
+
+If the test process stops, verify that the previous writer has exited.
+Request deletion of the fixture Gateway with its recorded UID as a precondition and confirm that the Gateway is deleting or absent.
+Start one normal controller with the same controller name, cluster ID, and project to finish cleanup.
+Verify that the ownership audit is empty and that direct lookups of the recorded load balancer and any allocated Floating IP return HTTP 404.
+If the Gateway is gone and either resource remains, retain its identity and follow the [operator recovery procedure](operator-recovery.md).
 
 Where an endpoint fault mechanism or dedicated infrastructure is unavailable, leave the case unrun.
 Do not install a fault mechanism on a shared OpenStack service or weaken TLS verification to redirect its clients.

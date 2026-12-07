@@ -52,8 +52,8 @@ Existing immutable ownership validation, per-Gateway serialization, asynchronous
 Local tests cover API validation, frozen mode, Service and EndpointSlice resolution, condition changes, duplicate observations, draining, empty membership, event handling, and ordered provider mutations.
 They must also preserve NodePort behavior and prove that Endpoint mode does not read Nodes or mutate external network resources.
 
-Live verification remains required for forward and return traffic, endpoint replacement, removal, draining, named target ports, manual EndpointSlices, and cleanup.
-It must use a separately approved network environment before compatibility or conformance claims change.
+Verify forward and return traffic, endpoint replacement, removal, draining, named target ports, manual EndpointSlices, and cleanup in the selected environment.
+The [compatibility record](../../providers/compatibility.md#evidence-matrix) tracks the checks completed on live networks.
 IPv6, automatic network configuration, managed backend security, multiple backend weighting, and broader listener or route mapping remain outside this decision.
 
 ## References

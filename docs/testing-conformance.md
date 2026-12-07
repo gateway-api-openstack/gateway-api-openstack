@@ -14,14 +14,13 @@ The [compatibility record](providers/compatibility.md) summarizes the available 
 | --- | --- | --- |
 | Listeners | Multiple valid HTTP listeners grouped by protocol and port, with logical hostname constraints and status | HTTPS and certificate lifecycle |
 | Route attachment | One selected HTTPRoute per Gateway, with multiple parents, namespace selection, and listener attachment | Activation and lifecycle of concurrent Routes |
-| Matching | One rule with multiple matches, exact and wildcard hostnames, Exact or PathPrefix paths, and exact headers | Activation of multiple rules and precedence across forwarding, redirects, and error responses |
-| Service inputs | One authorized Service, with NodePort forwarding or opt-in IPv4 Endpoint forwarding | Live proof for ClusterIP, headless, and manually managed EndpointSlice inputs in a verified network environment |
-| Backend selection and errors | One backend | Weighted backends, weight zero, unmatched-request HTTP 404, and required responses for omitted or invalid backends |
-| Filters | Fixed-hostname 301 and 302 redirects on HTTP listeners with Octavia API 2.9 or later | Live redirect validation, RequestHeaderModifier, and redirects that preserve the request hostname |
+| Matching | Multiple matches per rule, exact and wildcard hostnames, Exact or PathPrefix paths, exact headers, and precedence among fixed-hostname redirect rules | Precedence across forwarding, redirects, and error responses |
+| Service inputs | One authorized Service, with NodePort forwarding or opt-in IPv4 Endpoint forwarding | Run the pinned suite with its original Service inputs in the selected IPv4 environment |
+| Backend selection and errors | One positive-weight backend receives the traffic. Zero-weight references still contribute to `ResolvedRefs`. | Traffic distribution among positive weights, all-zero weights, unmatched-request HTTP 404, and the required responses for omitted or invalid backends |
+| Filters | Fixed-hostname 301 and 302 redirects on HTTP listeners with Octavia API 2.9 or later | RequestHeaderModifier and redirects that preserve the request hostname |
 | References | Authorized Service and certificate input reads, dependency watches, and Secret validation | Required error responses after revocation, certificate publication, and traffic verification |
 | Partial validity and status | Valid HTTP listeners remain programmed when a sibling is rejected, with separate conditions | Invalid rule and backend behavior, plus live lifecycle and status verification |
 
-The Endpoint mode implementation removes the NodePort requirement from Service input handling, but local tests do not close the Core traffic gap.
 Rejecting unsupported input does not satisfy a requirement for positive traffic behavior or a particular HTTP response.
 The [feasibility assessment](design/conformance-feasibility.md) identifies Octavia API blockers and designs that need verification.
 The [roadmap](../ROADMAP.md) assigns that work and defines the completion gates.
@@ -163,7 +162,6 @@ This record does not replace the suite-generated conformance report.
 Upstream lists [Conformant and Partially Conformant implementations](https://gateway-api.sigs.k8s.io/docs/implementations/list/).
 This project's target requires the complete Core profile and all declared Extended features to pass.
 An eligible partial report can support an earlier listing during Phase 5 development, but does not satisfy that target or close Phase 4.
-The earlier adapted single-test diagnostic is not an eligible profile report.
 The reusable runner is available, but its setup and complete profile still need a live run.
 The current empty `supportedFeatures` list also blocks the suite's default inferred-feature setup.
 Use diagnostic mode to evaluate gaps without changing those declarations.

@@ -24,20 +24,15 @@ When the boundary is unclear, state the design question before implementing it.
 ## Process
 
 1. Open a design issue describing the problem, current behavior, constraints, and alternatives.
-2. Copy [the template](0000-template.md) to the next available four-digit number and choose a descriptive name.
+2. Create a Markdown file with the next four-digit number and a descriptive name.
 3. Open a pull request with status `Proposed` and link the design issue.
 4. Collect implementation, operator, and upstream feedback, keeping the proposal open for at least five working days unless it corrects an obvious mistake or the owner explicitly approves a scoped exception.
 5. Record the approver and set the status to `Accepted` when the decision and its safety, compatibility, and evidence requirements are clear.
 6. Merge implementation separately and validate it against the accepted decision.
 
-For the Phase 3 development change, the repository owner directed implementation followed by documentation and excluded Phase 2 migration compatibility.
-ADRs 0001 and 0002 record that scoped approval without claiming a public review issue or independent consensus.
-Their release evidence remains a separate gate.
-ADR 0003 records the owner's subsequent repository transfer and explicit choice of the project organization's API domain.
-ADR 0004 records the scoped Phase 4 implementation request and the decision to leave managed backend security for later design.
-ADR 0006 records the owner's approval of explicit forwarding environments, backend groups, and direct policy attachment while leaving physical mappings and certificate ownership open.
-ADR 0007 permits local Endpoint mode development before the test network is ready, retaining live verification as a support gate.
-ADR 0008 records the owner's HTTP response ownership and certificate publication directions, and the conclusion that member normalization cannot provide the complete weighted backend behavior.
+Include the date, owners, review issue, context, decision, alternatives, and consequences.
+Describe changes to ownership, recovery, APIs, and upgrades, along with the tests needed before release.
+Record any follow-up separately.
 
 Use one of these statuses:
 
@@ -60,5 +55,5 @@ Clarifications and implementation evidence may be added without changing the ori
 | [0004](0004-network-access-and-recovery.md) | Accepted for development | Define referenced security groups, conditional Floating IP recovery, and redacted read-only diagnostics. |
 | [0005](0005-core-resource-mapping.md) | HTTP mapping and bindings accepted for development, remainder proposed | Define child identity, listener grouping, parent bindings, and remaining HTTP action, backend, and certificate gates. |
 | [0006](0006-core-model-boundaries.md) | Accepted for development | Define forwarding scope, per-Gateway concurrency, backend groups, and direct policy boundaries. |
-| [0007](0007-direct-endpoint-members.md) | Accepted for development | Add opt-in IPv4 endpoint members with frozen mode, incremental membership, and pending live verification. |
+| [0007](0007-direct-endpoint-members.md) | Accepted for development | Freeze the opt-in IPv4 Endpoint mode on each Gateway and preserve unchanged members. |
 | [0008](0008-http-response-and-certificate-boundaries.md) | Accepted for development | Define HTTP response ownership, preserve weighted backend outcomes, and require verifiable PKCS12 certificate ownership. |
