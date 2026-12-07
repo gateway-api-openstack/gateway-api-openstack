@@ -47,9 +47,9 @@ func validateBackendMode(memberMode configv1alpha1.MemberMode, policy corev1.Ser
 }
 
 func (c Runtime) validateHTTPScenarios() error {
-	if c.HTTPRouting || c.EndpointBackends || c.BackendMemberMode == configv1alpha1.MemberModeEndpoint {
+	if c.HTTPRouting || c.HTTPRedirect || c.EndpointBackends || c.BackendMemberMode == configv1alpha1.MemberModeEndpoint {
 		if c.ExpectedAPIServer == "" || c.ExpectedClusterUID == "" {
-			return fmt.Errorf("HTTP routing and Endpoint checks require exact Kubernetes cluster identity")
+			return fmt.Errorf("HTTP and Endpoint checks require exact Kubernetes cluster identity")
 		}
 	}
 	if c.EndpointBackends && c.BackendMemberMode != configv1alpha1.MemberModeEndpoint {

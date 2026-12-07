@@ -29,12 +29,13 @@ func TestHTTPScenariosPreserveExplicitEndpointProfile(t *testing.T) {
 	file.Kubernetes.ExpectedAPIServer = "https://api.example.test:6443"
 	file.Kubernetes.ExpectedClusterUID = "33333333-3333-4333-8333-333333333333"
 	file.Backend.MemberMode = configv1alpha1.MemberModeEndpoint
-	file.Scenarios.HTTPRouting, file.Scenarios.EndpointBackends = true, true
+	file.OpenStack.Microversion = "2.9"
+	file.Scenarios.HTTPRouting, file.Scenarios.EndpointBackends, file.Scenarios.HTTPRedirect = true, true, true
 	runtime, err := Resolve(file, ResolveOptions{RepositoryRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.BackendMemberMode != configv1alpha1.MemberModeEndpoint || runtime.BackendExternalTrafficPolicy != "" || !runtime.HTTPRouting || !runtime.EndpointBackends {
+	if runtime.BackendMemberMode != configv1alpha1.MemberModeEndpoint || runtime.BackendExternalTrafficPolicy != "" || !runtime.HTTPRouting || !runtime.EndpointBackends || !runtime.HTTPRedirect {
 		t.Fatalf("Endpoint profile lost: %#v", runtime)
 	}
 	for _, test := range []struct {
@@ -61,15 +62,49 @@ func TestHTTPScenariosPreserveExplicitEndpointProfile(t *testing.T) {
 	}
 }
 
-func TestHTTPRoutingRequiresPinnedCluster(t *testing.T) {
-	runtime := validRuntime(t)
-	runtime.HTTPRouting = true
-	if runtime.Validate() == nil {
-		t.Fatal("HTTP routing test accepted an unpinned cluster")
+func TestHTTPScenariosRequirePinnedCluster(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		selectScenario func(*Runtime)
+	}{
+		{"routing", func(config *Runtime) { config.HTTPRouting = true }},
+		{"redirect", func(config *Runtime) { config.HTTPRedirect = true }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := validRuntime(t)
+			runtime.Audit.Microversion = "2.9"
+			test.selectScenario(&runtime)
+			if runtime.Validate() == nil {
+				t.Fatal("HTTP scenario accepted an unpinned cluster")
+			}
+			runtime.ExpectedAPIServer = "https://api.example.test:6443"
+			runtime.ExpectedClusterUID = "33333333-3333-4333-8333-333333333333"
+			if err := runtime.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	runtime.ExpectedAPIServer = "https://api.example.test:6443"
-	runtime.ExpectedClusterUID = "33333333-3333-4333-8333-333333333333"
-	if err := runtime.Validate(); err != nil {
-		t.Fatal(err)
+}
+
+func TestHTTPRedirectRequiresAPIVersion(t *testing.T) {
+	for _, test := range []struct {
+		version   string
+		wantError bool
+	}{
+		{"2.5", true},
+		{"2.8", true},
+		{"2.9", false},
+		{"2.29", false},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			config := validRuntime(t)
+			config.HTTPRedirect = true
+			config.ExpectedAPIServer = "https://api.example.test:6443"
+			config.ExpectedClusterUID = "33333333-3333-4333-8333-333333333333"
+			config.Audit.Microversion = test.version
+			if err := config.Validate(); (err != nil) != test.wantError {
+				t.Fatalf("Validate() = %v, want error = %v", err, test.wantError)
+			}
+		})
 	}
 }

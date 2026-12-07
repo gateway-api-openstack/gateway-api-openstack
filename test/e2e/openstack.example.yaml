@@ -70,6 +70,11 @@ backend:
 # Expanded HTTP checks reuse one LB and its existing port. They require both cluster identity fields.
 # scenarios:
 #   httpRouting: true
+# Fixed-hostname redirects reuse the same Route and LB, then restore forwarding.
+# They do not follow the redirect target and require both cluster identity fields.
+# Set openstack.microversion to 2.9 or later.
+# scenarios:
+#   httpRedirect: true
 # Endpoint checks require backend.memberMode: Endpoint. Omit externalTrafficPolicy and worker security groups.
 # They reuse existing backend Pods through ClusterIP, headless, and manual EndpointSlice Services.
 # scenarios:

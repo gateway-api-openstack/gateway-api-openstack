@@ -132,11 +132,12 @@ func TestEndpointCollectionRejectsForeignPodAndAddress(t *testing.T) {
 func TestExpandedChecksRequireSelectedResults(t *testing.T) {
 	config := reportTestConfig(projectModeShared)
 	config.HTTPRouting, config.EndpointBackends = true, true
+	config.HTTPRedirect = true
 	report := newE2EReport(time.Now(), config)
 	for i := range report.Checks {
 		report.Checks[i].Status = statusPassed
 	}
-	for _, name := range []string{checkHTTPRouting, checkEndpointBackends} {
+	for _, name := range []string{checkHTTPRouting, checkHTTPRedirect, checkEndpointBackends} {
 		if err := report.setCheck(name, statusNotRun, checkSummaryFailed); err != nil {
 			t.Fatal(err)
 		}
