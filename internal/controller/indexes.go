@@ -25,6 +25,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
@@ -330,7 +331,7 @@ func isCoreServiceBackend(backend gatewayv1.BackendObjectReference) bool {
 func hasCoreServiceBackend(route *gatewayv1.HTTPRoute) bool {
 	for _, rule := range route.Spec.Rules {
 		for _, backend := range rule.BackendRefs {
-			if isCoreServiceBackend(backend.BackendObjectReference) {
+			if isCoreServiceBackend(backend.BackendObjectReference) && ptr.Deref(backend.Weight, 1) > 0 {
 				return true
 			}
 		}

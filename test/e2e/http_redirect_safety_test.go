@@ -84,12 +84,13 @@ func TestRedirectInventoryRequiresPoliciesWithoutBackends(t *testing.T) {
 		{name: "redirect", resources: []audit.ResourceFinding{{Type: "L7Policy"}, {Type: "L7Rule"}}},
 		{name: "missing policy", resources: []audit.ResourceFinding{{Type: "L7Rule"}}, wantError: true},
 		{name: "missing predicate", resources: []audit.ResourceFinding{{Type: "L7Policy"}}, wantError: true},
+		{name: "obsolete second policy", resources: []audit.ResourceFinding{{Type: "L7Policy"}, {Type: "L7Rule"}, {Type: "L7Policy"}, {Type: "L7Rule"}}, wantError: true},
 		{name: "retained pool", resources: []audit.ResourceFinding{{Type: "L7Policy"}, {Type: "L7Rule"}, {Type: "Pool"}}, wantError: true},
 		{name: "retained member", resources: []audit.ResourceFinding{{Type: "L7Policy"}, {Type: "L7Rule"}, {Type: "Member"}}, wantError: true},
 		{name: "retained monitor", resources: []audit.ResourceFinding{{Type: "L7Policy"}, {Type: "L7Rule"}, {Type: "HealthMonitor"}}, wantError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := requireRedirectOnlyGraph(audit.Report{Resources: test.resources})
+			err := requireRedirectOnlyGraph(audit.Report{Resources: test.resources}, 1)
 			if (err != nil) != test.wantError {
 				t.Fatalf("requireRedirectOnlyGraph() = %v, want error = %v", err, test.wantError)
 			}

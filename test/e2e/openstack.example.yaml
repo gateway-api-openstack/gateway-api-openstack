@@ -75,6 +75,7 @@ backend:
 # Set openstack.microversion to 2.9 or later.
 # scenarios:
 #   httpRedirect: true
+#   httpRedirectPrecedence: true  # Requires room for a second redirect policy.
 # Endpoint checks require backend.memberMode: Endpoint. Omit externalTrafficPolicy and worker security groups.
 # They reuse existing backend Pods through ClusterIP, headless, and manual EndpointSlice Services.
 # scenarios:

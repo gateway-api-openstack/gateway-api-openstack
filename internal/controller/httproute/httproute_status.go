@@ -175,7 +175,7 @@ func routeProviderFailureUpdates(updates []parentStatusUpdate, policy controller
 func (r *Reconciler) handleRouteProviderFailure(
 	scope *httpRouteScope,
 	parent gatewayv1.ParentReference,
-	referencesEvaluated bool,
+	references *metav1.Condition,
 	providerErr error,
 	action string,
 ) (ctrl.Result, error) {
@@ -184,11 +184,11 @@ func (r *Reconciler) handleRouteProviderFailure(
 		return ctrl.Result{}, controller.SafeProviderReconcileError(controller.ProviderFailurePolicy{Message: "The HTTPRoute graph could not be reconciled"}, providerErr)
 	}
 	route := scope.route
-	status := providerFailureRouteStatus(policy, referencesEvaluated)
+	status := providerFailureRouteStatus(policy, references)
 	scope.setProviderFailureStatuses(
 		[]parentStatusUpdate{{parent: parent, status: status}},
 		policy,
-		referencesEvaluated,
+		references != nil,
 	)
 	scope.queueWarning(routeProviderWarning{policy: policy, action: action})
 	if !policy.ReturnError {
@@ -231,13 +231,26 @@ func (r *Reconciler) handleRouteFinalizationFailure(
 	return controller.ProviderFinalizationFailureResult(policy, providerErr, string(route.UID))
 }
 
-func providerFailureRouteStatus(policy controller.ProviderFailurePolicy, referencesEvaluated bool) routeReconcileStatus {
-	status := programmedRouteStatus()
-	if !referencesEvaluated {
+func resolvedRouteReferences() *metav1.Condition {
+	return &metav1.Condition{
+		Type: string(gatewayv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue,
+		Reason: string(gatewayv1.RouteReasonResolvedRefs), Message: "All backend references are resolved",
+	}
+}
+
+func (status routeReconcileStatus) withReferences(condition *metav1.Condition) routeReconcileStatus {
+	if condition == nil {
 		status.resolved = metav1.ConditionUnknown
 		status.resolvedReason = string(gatewayv1.RouteReasonPending)
 		status.resolvedMessage = "Backend references have not been evaluated"
+		return status
 	}
+	status.resolved, status.resolvedReason, status.resolvedMessage = condition.Status, condition.Reason, condition.Message
+	return status
+}
+
+func providerFailureRouteStatus(policy controller.ProviderFailurePolicy, references *metav1.Condition) routeReconcileStatus {
+	status := programmedRouteStatus().withReferences(references)
 	status.programmed = policy.ConditionStatus
 	status.programmedReason = policy.Reason
 	status.programmedMessage = policy.Message
@@ -280,7 +293,7 @@ func statusForRouteBuildError(err error) routeReconcileStatus {
 		case routeErrorNotAllowed:
 			return rejectedRouteStatus(string(gatewayv1.RouteReasonNotAllowedByListeners), buildError.message)
 		case routeErrorPending:
-			return pendingRouteStatus(buildError.message)
+			return pendingRouteStatus(buildError.message).withReferences(buildError.references)
 		default:
 			return rejectedRouteStatus(string(gatewayv1.RouteReasonUnsupportedValue), buildError.message)
 		}
@@ -293,13 +306,10 @@ func programmedRouteStatus() routeReconcileStatus {
 		accepted:          metav1.ConditionTrue,
 		acceptedReason:    string(gatewayv1.RouteReasonAccepted),
 		acceptedMessage:   "HTTPRoute is accepted by the Gateway",
-		resolved:          metav1.ConditionTrue,
-		resolvedReason:    string(gatewayv1.RouteReasonResolvedRefs),
-		resolvedMessage:   "All backend references are resolved",
 		programmed:        metav1.ConditionTrue,
 		programmedReason:  "Programmed",
-		programmedMessage: "Octavia pool, members, health monitor, and L7 policies are active",
-	}
+		programmedMessage: "Octavia has programmed the HTTPRoute rules",
+	}.withReferences(resolvedRouteReferences())
 }
 
 func pendingRouteStatus(message string) routeReconcileStatus {

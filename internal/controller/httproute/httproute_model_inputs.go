@@ -24,10 +24,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
@@ -62,6 +64,47 @@ func (inputs *routeModelInputs) validate(ctx context.Context, reader client.Read
 		return errHTTPRouteChanged
 	}
 	return nil
+}
+
+// resolvedReferences reports every declared backend, including references with
+// no traffic share. The caller separately validates the forwarding backend.
+func (inputs *routeModelInputs) resolvedReferences(uid types.UID) *metav1.Condition {
+	for _, route := range inputs.logical.Routes {
+		if route.Source.UID != uid {
+			continue
+		}
+		condition := resolvedRouteReferences()
+		condition.ObservedGeneration = route.Source.Generation
+		for _, rule := range route.Rules {
+			for _, backend := range rule.Backends {
+				diagnostic := backend.Diagnostic
+				if diagnostic == nil {
+					continue
+				}
+				// A terminating forwarding Service still resolves while programming
+				// waits for deletion. Other references retain their own diagnostics.
+				if backend.Weight > 0 && diagnostic.Reason == string(gatewayv1.RouteReasonBackendNotFound) {
+					if service := inputs.service(backend.Service); service != nil && !service.DeletionTimestamp.IsZero() {
+						continue
+					}
+				}
+				condition.Status = metav1.ConditionFalse
+				condition.Reason = diagnostic.Reason
+				condition.Message = diagnostic.Message
+				return condition
+			}
+		}
+		return condition
+	}
+	return nil
+}
+
+// Waiting for a Service or its members does not change which references resolved.
+func (inputs *routeModelInputs) backendError(identity cloud.Identity, err error) error {
+	if pending, ok := err.(*routeBuildError); ok && pending.kind == routeErrorPending {
+		pending.references = inputs.resolvedReferences(types.UID(identity.RouteUID))
+	}
+	return &cloud.GraphError{Identity: identity, Err: err}
 }
 
 func (inputs *routeModelInputs) service(key types.NamespacedName) *corev1.Service {

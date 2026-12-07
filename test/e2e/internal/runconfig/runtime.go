@@ -39,6 +39,7 @@ const maximumRuntimeBytes = 1 << 20
 type Runtime struct {
 	HTTPRouting                  bool                                `json:"httpRouting,omitempty"`
 	HTTPRedirect                 bool                                `json:"httpRedirect,omitempty"`
+	HTTPRedirectPrecedence       bool                                `json:"httpRedirectPrecedence,omitempty"`
 	EndpointBackends             bool                                `json:"endpointBackends,omitempty"`
 	BackendMemberMode            configv1alpha1.MemberMode           `json:"backendMemberMode,omitempty"`
 	FormatVersion                string                              `json:"formatVersion"`

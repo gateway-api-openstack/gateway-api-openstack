@@ -116,12 +116,12 @@ func unsupported(message string, scope DiagnosticScope) *Diagnostic {
 // compareMatches follows the pinned Core hostname, path, header, and route
 // precedence. Unsupported method and query predicates never enter this order.
 func compareMatches(a, b RouteMatch) int {
-	aExact, aLength := hostnameSpecificity(a.Hostname)
-	bExact, bLength := hostnameSpecificity(b.Hostname)
-	if order := cmp.Compare(bExact, aExact); order != 0 {
+	if order := compareHostnames(a.Hostname, b.Hostname); order != 0 {
 		return order
 	}
-	if order := cmp.Compare(bLength, aLength); order != 0 {
+	// A precise listener can narrow a wildcard and an exact Route hostname
+	// to the same predicate. The declared Route hostnames still break the tie.
+	if order := compareHostnames(a.RouteHostname, b.RouteHostname); order != 0 {
 		return order
 	}
 	if a.Match.PathType != b.Match.PathType {
@@ -151,6 +151,25 @@ func compareMatches(a, b RouteMatch) int {
 		return order
 	}
 	return cmp.Compare(a.Hostname, b.Hostname)
+}
+
+func compareHostnames(a, b string) int {
+	aExact, aLength := hostnameSpecificity(a)
+	bExact, bLength := hostnameSpecificity(b)
+	return cmp.Or(cmp.Compare(bExact, aExact), cmp.Compare(bLength, aLength))
+}
+
+func mostSpecificRouteHostname(effective string, hostnames []string) string {
+	best := ""
+	for _, hostname := range hostnames {
+		if hostname == effective {
+			return hostname
+		}
+		if wildcardMatches(hostname, effective) && len(hostname) > len(best) {
+			best = hostname
+		}
+	}
+	return best
 }
 
 func hostnameSpecificity(hostname string) (int, int) {

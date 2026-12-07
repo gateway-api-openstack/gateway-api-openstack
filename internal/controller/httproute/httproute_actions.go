@@ -28,7 +28,7 @@ import (
 // compileRouteAction rejects actions that the current Amphora model cannot emit.
 // Validate all filters before reporting the first unavailable cloud action.
 func compileRouteAction(rule gatewayv1.HTTPRouteRule) error {
-	_, diagnostics := model.CompileFilters(rule)
+	filters, diagnostics := model.CompileFilters(rule)
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Scope == model.ScopeRoute {
 			return newRouteBuildError(routeErrorUnsupported, "%s", diagnostic.Message)
@@ -42,18 +42,18 @@ func compileRouteAction(rule gatewayv1.HTTPRouteRule) error {
 	if len(diagnostics) != 0 {
 		return newRouteBuildError(routeErrorUnsupported, "%s", diagnostics[0].Message)
 	}
-	if len(rule.Filters) == 0 {
+	if len(filters) == 0 {
 		if len(rule.BackendRefs) == 0 {
 			return compileHTTPResponse(http.StatusInternalServerError)
 		}
 		return nil
 	}
-	for _, filter := range rule.Filters {
+	for _, filter := range filters {
 		switch filter.Type {
 		case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
-			return compileRequestHeaderModifier(filter.RequestHeaderModifier)
+			return compileRequestHeaderModifier()
 		case gatewayv1.HTTPRouteFilterRequestRedirect:
-			if err := compileRequestRedirect(filter.RequestRedirect); err != nil {
+			if err := compileRequestRedirect(filter.Redirect); err != nil {
 				return err
 			}
 		default:
@@ -63,14 +63,14 @@ func compileRouteAction(rule gatewayv1.HTTPRouteRule) error {
 	return nil
 }
 
-func compileRequestHeaderModifier(_ *gatewayv1.HTTPHeaderFilter) error {
+func compileRequestHeaderModifier() error {
 	// TODO(octavia): Lower route-scoped header add, set, and remove operations
 	// when a released Octavia API and Amphora implementation expose them.
 	// Listener insert_headers cannot represent these operations.
 	return newRouteBuildError(routeErrorUnsupported, "RequestHeaderModifier requires route-scoped header operations in Octavia")
 }
 
-func compileRequestRedirect(redirect *gatewayv1.HTTPRequestRedirectFilter) error {
+func compileRequestRedirect(redirect *model.Redirect) error {
 	if redirect != nil && redirect.Hostname != nil {
 		return nil
 	}

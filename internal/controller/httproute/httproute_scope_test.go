@@ -346,7 +346,7 @@ func TestHTTPRouteDetachReplacesPartialProviderFailureCheckpoint(t *testing.T) {
 		route,
 		[]parentStatusUpdate{{
 			parent: parent,
-			status: providerFailureRouteStatus(policy, true),
+			status: providerFailureRouteStatus(policy, resolvedRouteReferences()),
 		}},
 		policy,
 		true,

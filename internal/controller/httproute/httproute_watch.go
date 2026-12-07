@@ -24,6 +24,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
 
 func (r *Reconciler) enqueueHTTPRoutePeers(ctx context.Context, object client.Object) []reconcile.Request {
@@ -75,7 +77,7 @@ func (r *Reconciler) enqueueHTTPRoutesForGateway(ctx context.Context, object cli
 	return controller.SortedRequests(keys)
 }
 
-func (r *Reconciler) enqueueHTTPRoutesForServiceKey(ctx context.Context, serviceKey types.NamespacedName) []reconcile.Request {
+func (r *Reconciler) routesForBackendService(ctx context.Context, serviceKey types.NamespacedName) []gatewayv1.HTTPRoute {
 	var direct gatewayv1.HTTPRouteList
 	if err := r.List(ctx, &direct, client.MatchingFields{
 		controller.IndexHTTPRouteByBackendService: controller.ObjectKeyString(serviceKey),
@@ -83,7 +85,11 @@ func (r *Reconciler) enqueueHTTPRoutesForServiceKey(ctx context.Context, service
 		log.FromContext(ctx).Error(err, "Could not list HTTPRoutes for Service", "service", serviceKey)
 		return nil
 	}
-	return r.enqueueHTTPRouteConsumers(ctx, direct.Items)
+	return direct.Items
+}
+
+func (r *Reconciler) enqueueHTTPRoutesForServiceKey(ctx context.Context, serviceKey types.NamespacedName) []reconcile.Request {
+	return r.enqueueHTTPRouteConsumers(ctx, r.routesForBackendService(ctx, serviceKey))
 }
 
 // enqueueHTTPRouteConsumers includes contenders because a dependency change can
@@ -123,7 +129,28 @@ func (r *Reconciler) enqueueHTTPRoutesForEndpointSlice(ctx context.Context, obje
 	if serviceName == "" {
 		return nil
 	}
-	return r.enqueueHTTPRoutesForServiceKey(ctx, types.NamespacedName{Namespace: object.GetNamespace(), Name: serviceName})
+	key := types.NamespacedName{Namespace: object.GetNamespace(), Name: serviceName}
+	var consumers []gatewayv1.HTTPRoute
+	for _, route := range r.routesForBackendService(ctx, key) {
+		if usesBackendEndpoints(&route, key) {
+			consumers = append(consumers, route)
+		}
+	}
+	return r.enqueueHTTPRouteConsumers(ctx, consumers)
+}
+
+// A zero-weight reference still needs Service and ReferenceGrant updates for
+// ResolvedRefs, but its endpoints cannot change the forwarding graph.
+func usesBackendEndpoints(route *gatewayv1.HTTPRoute, service types.NamespacedName) bool {
+	for _, rule := range route.Spec.Rules {
+		for _, backend := range rule.BackendRefs {
+			key, ok := model.BackendServiceReference(route.Namespace, backend.BackendObjectReference)
+			if ok && key == service && ptr.Deref(backend.Weight, 1) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *Reconciler) enqueueHTTPRoutesForNode(ctx context.Context, object client.Object) []reconcile.Request {
@@ -155,10 +182,19 @@ func (r *Reconciler) enqueueHTTPRoutesForNode(ctx context.Context, object client
 		if !managed {
 			continue
 		}
-		backend := route.Spec.Rules[0].BackendRefs[0]
+		backend := forwardingReference(route.Spec.Rules[0])
 		serviceKey := types.NamespacedName{Namespace: route.Namespace, Name: string(backend.Name)}
 		if backend.Namespace != nil {
 			serviceKey.Namespace = string(*backend.Namespace)
+		}
+		if serviceKey.Namespace != route.Namespace {
+			allowed, err := inputs.referenceAllowed(ctx, r.Client, route.Namespace, serviceKey)
+			if err != nil {
+				log.FromContext(ctx).Error(err, "Could not resolve ReferenceGrant for Node backend", "service", serviceKey)
+			}
+			if !allowed {
+				continue
+			}
 		}
 		service, err := inputs.service(ctx, r.Client, serviceKey)
 		if err != nil {

@@ -45,6 +45,12 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 		Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
 		RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname("target.example.test"))},
 	}}
+	specific := route.Spec.Rules[0].DeepCopy()
+	specific.Filters[0].RequestRedirect.Hostname = ptr.To(gatewayv1.PreciseHostname("other.example.test"))
+	specific.Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
+		Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/specific"),
+	}}}
+	route.Spec.Rules = append(route.Spec.Rules, *specific)
 	kube := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(class, gateway, route).Build()
 	reader := interceptor.NewClient(kube, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
@@ -84,8 +90,18 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 		t.Fatal("redirect never reached the graph provider")
 	}
 	desired := specs[len(specs)-1]
-	if len(desired.Rules) != 1 || len(desired.Rules[0].Members) != 0 || len(desired.Rules[0].Matches) != 1 || desired.Rules[0].Matches[0].Redirect == nil {
-		t.Fatalf("redirect graph = %#v", desired)
+	if len(desired.Rules) != 2 {
+		t.Fatalf("redirect rules = %#v", desired.Rules)
+	}
+	for i, wantTarget := range []string{"http://target.example.test", "http://other.example.test"} {
+		rule := desired.Rules[i]
+		if rule.Index != i || len(rule.Members) != 0 || len(rule.Matches) != 1 {
+			t.Fatalf("rule %d = %#v", i, rule)
+		}
+		match := rule.Matches[0]
+		if match.Redirect == nil || match.Redirect.Prefix != wantTarget || match.Priority != 1-i {
+			t.Fatalf("redirect match on rule %d = %#v", i, match)
+		}
 	}
 	if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
 		t.Fatal(err)
@@ -98,6 +114,33 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 		if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != route.Generation {
 			t.Fatalf("redirect condition %s = %#v", kind, condition)
 		}
+	}
+	programmed := meta.FindStatusCondition(current.Status.Parents[0].Conditions, cfg.Domain()+"/Programmed")
+	if programmed == nil || programmed.Status != metav1.ConditionTrue || programmed.ObservedGeneration != route.Generation ||
+		programmed.Message != "Octavia has programmed the HTTPRoute rules" {
+		t.Fatalf("redirect Programmed condition = %#v", programmed)
+	}
+
+	// Adding a backend to the more specific rule must not leave the broad
+	// redirect active after the whole Route is rejected.
+	forward := mapperTestHTTPRoute(route.Namespace, route.Name, route.Spec.ParentRefs[0], "unavailable")
+	current.Spec.Rules[1] = forward.Spec.Rules[0]
+	current.Generation++
+	if err := kube.Update(t.Context(), current); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := r.Reconcile(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
+		t.Fatal(err)
+	}
+	accepted := meta.FindStatusCondition(current.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionAccepted))
+	if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.ObservedGeneration != current.Generation ||
+		routeHasBindingAnnotations(cfg, current) || len(provider.DeletedRoutes()) != 1 {
+		t.Fatalf("mixed-action edit: accepted=%#v bindings=%t deletes=%v", accepted, routeHasBindingAnnotations(cfg, current), provider.DeletedRoutes())
 	}
 }
 

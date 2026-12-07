@@ -60,7 +60,7 @@ func TestHTTPRouteProviderFailurePreservesProviderAndStatusErrors(t *testing.T) 
 	providerErr := cloud.NewProviderError(cloud.ErrorCategoryRetryableService, errors.New("token=secret-token"))
 
 	scope := &httpRouteScope{route: route}
-	_, reconcileErr := reconciler.handleRouteProviderFailure(scope, parent, true, providerErr, "EnsureHTTPRoute")
+	_, reconcileErr := reconciler.handleRouteProviderFailure(scope, parent, resolvedRouteReferences(), providerErr, "EnsureHTTPRoute")
 	patchErr := reconciler.patchHTTPRoute(context.Background(), scope)
 	err := errors.Join(reconcileErr, scope.patchCause, patchErr)
 	if !errors.Is(err, providerErr) || !errors.Is(err, statusErr) {
@@ -106,7 +106,7 @@ func TestHTTPRouteProviderFailureObservedGeneration(t *testing.T) {
 			providerErr := cloud.NewProviderError(test.category, errors.New("provider failure"))
 
 			scope := &httpRouteScope{route: route}
-			_, _ = reconciler.handleRouteProviderFailure(scope, parent, true, providerErr, "EnsureHTTPRoute")
+			_, _ = reconciler.handleRouteProviderFailure(scope, parent, resolvedRouteReferences(), providerErr, "EnsureHTTPRoute")
 			if err := reconciler.patchHTTPRoute(context.Background(), scope); err != nil {
 				t.Fatalf("patchHTTPRoute() error = %v", err)
 			}
@@ -151,7 +151,7 @@ func TestHTTPRouteFailureBeforeBackendEvaluationPreservesResolvedGeneration(t *t
 	providerErr := cloud.NewProviderError(cloud.ErrorCategoryRateLimit, errors.New("rate limited"))
 
 	scope := &httpRouteScope{route: route}
-	_, _ = reconciler.handleRouteProviderFailure(scope, parent, false, providerErr, "DeleteHTTPRoute")
+	_, _ = reconciler.handleRouteProviderFailure(scope, parent, nil, providerErr, "DeleteHTTPRoute")
 	if err := reconciler.patchHTTPRoute(context.Background(), scope); err != nil {
 		t.Fatalf("patchHTTPRoute() error = %v", err)
 	}
@@ -390,7 +390,7 @@ func TestHTTPRouteProviderFailuresUseSafeStatusAndRetryPolicy(t *testing.T) {
 	}
 
 	policy, _ := controller.ProviderFailurePolicyFor(cloud.NewProviderError(cloud.ErrorCategoryRetryableService, errors.New("unavailable")))
-	status := providerFailureRouteStatus(policy, false)
+	status := providerFailureRouteStatus(policy, nil)
 	if status.resolved != metav1.ConditionUnknown || status.resolvedReason != string(gatewayv1.RouteReasonPending) {
 		t.Fatalf("status before backend evaluation = %#v", status)
 	}

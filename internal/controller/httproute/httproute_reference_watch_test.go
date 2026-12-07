@@ -179,6 +179,29 @@ func serviceReferenceGrant(namespace, source, service string) *gatewayv1.Referen
 	}}
 }
 
+func TestZeroWeightReferenceSkipsOnlyEndpointEvents(t *testing.T) {
+	inactive := mapperTestHTTPRoute("apps", "inactive", gatewayv1.ParentReference{Name: "first"}, "backend")
+	// Both references have the same Service name, but only the local one gets traffic.
+	remote := *inactive.Spec.Rules[0].BackendRefs[0].DeepCopy()
+	remote.Namespace = ptr.To(gatewayv1.Namespace("backends"))
+	remote.Weight = ptr.To(int32(0))
+	inactive.Spec.Rules[0].BackendRefs = append(inactive.Spec.Rules[0].BackendRefs, remote)
+	overlap := inactive.DeepCopy()
+	overlap.Name = "overlap"
+	overlap.Spec.ParentRefs[0].Name = "second"
+	remote.Weight = nil // Defaults to one in another rule on the same Route.
+	overlap.Spec.Rules = append(overlap.Spec.Rules, gatewayv1.HTTPRouteRule{BackendRefs: []gatewayv1.HTTPBackendRef{remote}})
+
+	config := testConfig()
+	r := &Reconciler{Client: indexedFakeClientBuilder(testScheme(t), config).WithObjects(inactive, overlap).Build(), Config: config}
+	endpoints := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "backends", Labels: map[string]string{discoveryv1.LabelServiceName: "backend"}}}
+	assertRouteRequests(t, r.enqueueHTTPRoutesForEndpointSlice(t.Context(), endpoints), overlap)
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "backends", Name: "backend"}}
+	assertRouteRequests(t, r.enqueueHTTPRoutesForService(t.Context(), service), inactive, overlap)
+	grant := serviceReferenceGrant("backends", "apps", "backend")
+	assertRouteRequests(t, r.enqueueHTTPRoutesForReferenceGrant(t.Context(), grant), inactive, overlap)
+}
+
 // Reject accidental cluster scans in dependency mappers. A namespace-only
 // route list uses the cache's built-in namespace index.
 type referenceWatchClient struct {

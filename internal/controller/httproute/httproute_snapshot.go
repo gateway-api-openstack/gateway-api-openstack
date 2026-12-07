@@ -268,7 +268,7 @@ func (r *Reconciler) selectRouteModel(
 	if err := validateRuntimeRouteProfile(snapshot.route); err != nil {
 		return routeSelectionSnapshot{}, routeSnapshotReadError(purpose, err)
 	}
-	structurallySupported := structurallySupportedRoute(snapshot.route)
+	structurallySupported := validateRouteStructure(snapshot.route) == nil
 	if !structurallySupported && purpose == routeSnapshotForBinding {
 		return routeSelectionSnapshot{}, errHTTPRouteChanged
 	}
@@ -288,7 +288,7 @@ func (r *Reconciler) selectRouteModel(
 		if isRedirectRule(route.Spec.Rules[0]) {
 			return routeSlotDecision{canReserve: true}, nil
 		}
-		reference := route.Spec.Rules[0].BackendRefs[0]
+		reference := forwardingReference(route.Spec.Rules[0])
 		namespace := route.Namespace
 		if reference.Namespace != nil {
 			namespace = string(*reference.Namespace)

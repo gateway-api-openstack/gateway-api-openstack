@@ -29,11 +29,13 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
 
 // nodeEventInputs reuses dependency reads while mapping one Node event.
 // It is discarded after enqueueing and never authorizes a graph mutation.
 type nodeEventInputs struct {
+	grants    map[string][]gatewayv1.ReferenceGrant
 	parents   map[string]nodeEligibilityObservation
 	services  map[types.NamespacedName]*nodeServiceObservation
 	endpoints map[types.NamespacedName]nodeEligibilityObservation
@@ -90,6 +92,22 @@ func observeNodePortGateway(ctx context.Context, r *Reconciler, key types.Namesp
 	}
 	topology, err := controller.StoredGatewayTopology(r.Config, &gateway)
 	return err == nil && topology.Topology.MemberMode == cloud.MemberModeNodePort, err
+}
+
+func (inputs *nodeEventInputs) referenceAllowed(ctx context.Context, reader client.Reader, namespace string, key types.NamespacedName) (bool, error) {
+	grants, found := inputs.grants[key.Namespace]
+	if !found {
+		var list gatewayv1.ReferenceGrantList
+		if err := reader.List(ctx, &list, client.InNamespace(key.Namespace)); err != nil {
+			return false, err
+		}
+		if inputs.grants == nil {
+			inputs.grants = make(map[string][]gatewayv1.ReferenceGrant)
+		}
+		grants = list.Items
+		inputs.grants[key.Namespace] = grants
+	}
+	return model.BackendReferenceAllowed(namespace, key, grants), nil
 }
 
 func (inputs *nodeEventInputs) service(ctx context.Context, reader client.Reader, key types.NamespacedName) (*corev1.Service, error) {

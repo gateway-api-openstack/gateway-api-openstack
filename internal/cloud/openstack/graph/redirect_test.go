@@ -112,6 +112,46 @@ func TestRedirectGraphLifecyclePreservesOtherListener(t *testing.T) {
 	}
 }
 
+func TestRedirectRulesShareListenerAndPreserveOrder(t *testing.T) {
+	identity := safetyTestIdentity(t)
+	spec := completeGraphSpec(identity)
+	route := &spec.Routes[0].Spec
+	route.Gateway = cloud.GatewayState{}
+	listener := spec.Gateway.Spec.Listeners[0].Key
+	route.Rules = []cloud.RouteRuleSpec{
+		{Index: 0, Matches: []cloud.RouteMatchSpec{{Listener: listener, PathType: cloud.PathMatchPrefix, PathValue: "/", Priority: 1}}},
+		{Index: 1, Matches: []cloud.RouteMatchSpec{{Listener: listener, PathType: cloud.PathMatchExact, PathValue: "/specific", Priority: 0}}},
+	}
+	setRuleRedirect(&route.Rules[0], "http://broad.example.test", http.StatusFound)
+	setRuleRedirect(&route.Rules[1], "http://specific.example.test", http.StatusMovedPermanently)
+	server := newKeyedGraphServer(t, identity)
+	convergeKeyedGraphAtVersion(t, server, spec, "2.9")
+	policies := server.items["l7policies"]
+	if len(policies) != 2 || len(server.items["pools"]) != 0 || len(server.items["healthmonitors"]) != 0 {
+		t.Fatalf("unexpected redirect graph: %v", server.ids())
+	}
+	var broadID string
+	for id, policy := range policies {
+		key, err := testStoredKey(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := route.Rules[key.RuleIndex].Matches[0]
+		if policy["position"] != float64(match.Priority+1) || policy["redirect_prefix"] != match.Redirect.Prefix || policy["redirect_http_code"] != float64(match.Redirect.StatusCode) {
+			t.Fatalf("policy for rule %d = %#v", key.RuleIndex, policy)
+		}
+		if key.RuleIndex == 0 {
+			broadID = id
+		}
+	}
+	route.Rules = route.Rules[:1]
+	route.Rules[0].Matches[0].Priority = 0
+	convergeKeyedGraphAtVersion(t, server, spec, "2.9")
+	if len(policies) != 1 || policies[broadID]["position"] != float64(1) {
+		t.Fatalf("remaining policies after removing the specific rule: %#v", policies)
+	}
+}
+
 func TestRedirectGraphRejectsUnsupportedInputsBeforeMutation(t *testing.T) {
 	for _, test := range []struct {
 		name    string

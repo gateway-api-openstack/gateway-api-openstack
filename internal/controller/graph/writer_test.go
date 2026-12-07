@@ -243,7 +243,7 @@ func TestWriterPreservesComponentResults(t *testing.T) {
 	}
 	w.Provider = graphProviderFunc(func(context.Context, cloud.GatewayGraphSpec) (cloud.GatewayGraphResult, error) { return want, nil })
 	got, err := w.ReconcileGraph(context.Background(), writerRequest())
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || !reflect.DeepEqual(got.GatewayGraphResult, want) {
 		t.Fatalf("result = %#v, error = %v, want independent component outcomes %#v", got, err, want)
 	}
 	w.Provider = graphProviderFunc(func(context.Context, cloud.GatewayGraphSpec) (cloud.GatewayGraphResult, error) {

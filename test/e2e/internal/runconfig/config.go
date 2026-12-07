@@ -102,13 +102,14 @@ type Kubernetes struct {
 
 // Scenarios selects additional checks within the approved E2E resource scope.
 type Scenarios struct {
-	HTTPRouting        bool `json:"httpRouting,omitempty"`
-	HTTPRedirect       bool `json:"httpRedirect,omitempty"`
-	EndpointBackends   bool `json:"endpointBackends,omitempty"`
-	LocalLifecycle     bool `json:"localLifecycle,omitempty"`
-	FloatingIPRecovery bool `json:"floatingIPRecovery,omitempty"`
-	FloatingIPDeletion bool `json:"floatingIPDeletion,omitempty"`
-	MemberTransitions  bool `json:"memberTransitions,omitempty"`
+	HTTPRouting            bool `json:"httpRouting,omitempty"`
+	HTTPRedirect           bool `json:"httpRedirect,omitempty"`
+	HTTPRedirectPrecedence bool `json:"httpRedirectPrecedence,omitempty"`
+	EndpointBackends       bool `json:"endpointBackends,omitempty"`
+	LocalLifecycle         bool `json:"localLifecycle,omitempty"`
+	FloatingIPRecovery     bool `json:"floatingIPRecovery,omitempty"`
+	FloatingIPDeletion     bool `json:"floatingIPDeletion,omitempty"`
+	MemberTransitions      bool `json:"memberTransitions,omitempty"`
 }
 
 // OpenStack selects the project, credentials, and networks used by the run.
@@ -257,6 +258,7 @@ func newRuntime(
 		MemberTransitions:            config.Scenarios.MemberTransitions,
 		HTTPRouting:                  config.Scenarios.HTTPRouting,
 		HTTPRedirect:                 config.Scenarios.HTTPRedirect,
+		HTTPRedirectPrecedence:       config.Scenarios.HTTPRedirectPrecedence,
 		EndpointBackends:             config.Scenarios.EndpointBackends,
 		BackendMemberMode:            config.Backend.MemberMode,
 		ControllerName:               identity.controllerName,

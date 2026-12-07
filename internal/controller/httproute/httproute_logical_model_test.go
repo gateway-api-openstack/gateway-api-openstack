@@ -18,6 +18,7 @@ package httproute
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -56,6 +57,13 @@ func TestNodePortRouteUsesLogicalMatchAndSharedEndpointObservation(t *testing.T)
 	}
 	if reader.gets != 1 || reader.lists != 2 {
 		t.Fatalf("reads = %d gets, %d lists, want one Service, EndpointSlice list, and Node list", reader.gets, reader.lists)
+	}
+	route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{
+		Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{},
+	}}
+	withEmptyFilter, err := r.buildRouteModelWithReader(t.Context(), reader, route, gateway)
+	if err != nil || !reflect.DeepEqual(withEmptyFilter, desired) {
+		t.Fatalf("empty request header filter changed forwarding: %+v, %v", withEmptyFilter, err)
 	}
 }
 
