@@ -140,6 +140,9 @@ func TestControllerEnvtest(t *testing.T) {
 	testServicePortUpdatePredicate(t, apiClient, namespace.Name)
 	gatewayClass := createEnvtestGatewayClass(t, apiClient, cacheClient, config)
 	testGatewayClassStatusSubresource(t, apiClient, cacheClient, config, gatewayClass)
+	t.Run("Gateway API bundle mismatch", func(t *testing.T) {
+		testGatewayAPIBundleMismatch(t, apiClient, cacheClient, config, namespace.Name, gatewayClass.Name)
+	})
 	t.Run("Gateway certificate inputs", func(t *testing.T) {
 		testGatewayCertificateInputs(t, apiClient, cacheClient, config, gatewayClass.Name)
 	})

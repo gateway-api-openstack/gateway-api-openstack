@@ -38,8 +38,8 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 )
 
-// verifyHTTPRouting reuses one Gateway and one forwarding rule. Extra logical
-// listeners share its existing port, so this scenario adds no load balancer.
+// verifyHTTPRouting reuses one Gateway and one forwarding rule across listener
+// and reference changes. It adds no load balancer.
 func (s *openStackSuite) verifyHTTPRouting(ctx context.Context) error {
 	var gateway gatewayv1.Gateway
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: s.config.Namespace, Name: gatewayName}, &gateway); err != nil {
@@ -119,6 +119,12 @@ func (s *openStackSuite) verifyHTTPRouting(ctx context.Context) error {
 	if err := s.waitForGateway(ctx, 1); err != nil {
 		return err
 	}
+	if err := s.verifyWildcardPrefixRouting(ctx, *originalGateway, *originalRoute); err != nil {
+		return fmt.Errorf("wildcard hostname and PathPrefix routing: %w", err)
+	}
+	if err := s.verifyPhysicalListenerPorts(ctx, *originalGateway, *originalRoute); err != nil {
+		return fmt.Errorf("physical HTTP listener ports: %w", err)
+	}
 	if err := s.verifyCrossNamespaceRouting(ctx, *originalGateway, *originalRoute); err != nil {
 		return err
 	}
@@ -160,26 +166,34 @@ func (s *openStackSuite) waitRoutingListeners(ctx context.Context, attached map[
 		if err := s.client.Get(ctx, client.ObjectKey{Namespace: s.config.Namespace, Name: gatewayName}, &gateway); err != nil {
 			return false, err
 		}
-		if !gatewayHasReadyAddress(&gateway) || !exactCondition(gateway.Status.Conditions, string(gatewayv1.GatewayConditionProgrammed), metav1.ConditionTrue, string(gatewayv1.GatewayReasonProgrammed), gateway.Generation) {
-			return false, nil
-		}
-		if len(gateway.Status.Listeners) != len(attached)+1 {
-			return false, nil
-		}
-		for _, listener := range gateway.Status.Listeners {
-			if listener.Name == rejected {
-				if !exactCondition(listener.Conditions, string(gatewayv1.ListenerConditionAccepted), metav1.ConditionFalse, string(gatewayv1.ListenerReasonUnsupportedProtocol), gateway.Generation) {
-					return false, nil
-				}
-				continue
-			}
-			count, known := attached[listener.Name]
-			if !known || listener.AttachedRoutes != count || !gatewayListenerConditionsReady(listener.Conditions, gateway.Generation) {
-				return false, nil
-			}
-		}
-		return true, nil
+		return routingListenersReady(&gateway, attached, rejected), nil
 	})
+}
+
+func routingListenersReady(gateway *gatewayv1.Gateway, attached map[gatewayv1.SectionName]int32, rejected gatewayv1.SectionName) bool {
+	if !gatewayHasReadyAddress(gateway) || !exactCondition(gateway.Status.Conditions, string(gatewayv1.GatewayConditionProgrammed), metav1.ConditionTrue, string(gatewayv1.GatewayReasonProgrammed), gateway.Generation) {
+		return false
+	}
+	want := len(attached)
+	if rejected != "" {
+		want++
+	}
+	if len(gateway.Status.Listeners) != want {
+		return false
+	}
+	for _, listener := range gateway.Status.Listeners {
+		if rejected != "" && listener.Name == rejected {
+			if !exactCondition(listener.Conditions, string(gatewayv1.ListenerConditionAccepted), metav1.ConditionFalse, string(gatewayv1.ListenerReasonUnsupportedProtocol), gateway.Generation) {
+				return false
+			}
+			continue
+		}
+		count, known := attached[listener.Name]
+		if !known || listener.AttachedRoutes != count || !gatewayListenerConditionsReady(listener.Conditions, gateway.Generation) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *openStackSuite) waitRoutingParents(ctx context.Context, key client.ObjectKey, count int) error {

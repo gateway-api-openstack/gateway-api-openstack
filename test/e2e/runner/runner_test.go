@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,6 +126,69 @@ func TestBuildControllerObjectsUsesImmutableDeploymentContract(t *testing.T) {
 	assertDeploymentSourceBindings(t, objects)
 }
 
+func TestBuildControllerObjectsUsesConfiguredMicroversion(t *testing.T) {
+	_, base, _ := builtControllerObjects(t)
+	container := &base.deployment.Spec.Template.Spec.Containers[0]
+	container.Args = append(container.Args, "--zap-log-level=debug")
+	baseArguments := slices.Clone(container.Args)
+
+	for _, version := range []string{"2.9", "2.28"} {
+		t.Run(version, func(t *testing.T) {
+			file := validFileConfig()
+			file.OpenStack.Microversion = version
+			config, err := resolveFileConfig(file, resolveOptions{repositoryRoot: testRepositoryRoot(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			objects, err := buildControllerObjects(base, config, []byte("clouds: {}\n"))
+			if err != nil {
+				t.Fatalf("buildControllerObjects() error = %v", err)
+			}
+			arguments := objects.deployment.Spec.Template.Spec.Containers[0].Args
+			for _, want := range []string{"--octavia-microversion=" + version, "--health-probe-bind-address=:8081", "--zap-log-level=debug"} {
+				if !contains(arguments, want) {
+					t.Errorf("controller arguments %q do not contain %q", arguments, want)
+				}
+			}
+			if !slices.Equal(container.Args, baseArguments) {
+				t.Fatalf("base arguments changed from %q to %q", baseArguments, container.Args)
+			}
+		})
+	}
+}
+
+func TestBuildControllerObjectsRejectsInvalidMicroversionArguments(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func([]string) []string
+	}{
+		{
+			name: "missing",
+			mutate: func(arguments []string) []string {
+				return slices.DeleteFunc(arguments, func(argument string) bool {
+					return strings.HasPrefix(argument, "--octavia-microversion=")
+				})
+			},
+		},
+		{
+			name: "duplicate",
+			mutate: func(arguments []string) []string {
+				return append(arguments, "--octavia-microversion=2.9")
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config, base, _ := builtControllerObjects(t)
+			config.Audit.Microversion = "2.28"
+			container := &base.deployment.Spec.Template.Spec.Containers[0]
+			container.Args = test.mutate(container.Args)
+			if _, err := buildControllerObjects(base, config, []byte("clouds: {}\n")); err == nil {
+				t.Fatal("buildControllerObjects() accepted invalid microversion arguments")
+			}
+		})
+	}
+}
+
 func assertControllerContainer(t *testing.T, config resolvedConfig, objects controllerObjects, container corev1.Container) {
 	t.Helper()
 	if container.Name != config.ControllerContainer || container.Image != config.ControllerImage || len(container.Command) != 0 || len(container.Env) != 0 ||
@@ -179,6 +243,7 @@ func assertDeploymentSourceBindings(t *testing.T, objects controllerObjects) {
 
 func TestBuildControllerObjectsRejectsProtectedArgument(t *testing.T) {
 	config, base, _ := builtControllerObjects(t)
+	config.Audit.Microversion = "2.28"
 	base.deployment.Spec.Template.Spec.Containers[0].Args = append(
 		base.deployment.Spec.Template.Spec.Containers[0].Args,
 		"--controller-name=foreign.example.test/controller",
