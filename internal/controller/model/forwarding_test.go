@@ -52,7 +52,7 @@ func TestForwardingGroupsLogicalListenersWithoutHostSlotCollisions(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := LowerHTTPForwarding(logical)
+	got, err := LowerHTTPRouting(logical)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestForwardingGroupsLogicalListenersWithoutHostSlotCollisions(t *testing.T)
 	}
 	slices.Reverse(input.Gateway.Spec.Listeners)
 	slices.Reverse(input.Routes[0].Spec.Hostnames)
-	permuted, err := LowerHTTPForwarding(compileLogical(t, input))
+	permuted, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil || !reflect.DeepEqual(got, permuted) {
 		t.Fatalf("input order changed physical mapping: %v\n got=%#v\nwant=%#v", err, permuted, got)
 	}
@@ -94,7 +94,7 @@ func TestForwardingPrioritiesInterleaveRulesAcrossRoutes(t *testing.T) {
 		Headers: []gatewayv1.HTTPHeaderMatch{{Name: "X-Tenant", Value: "one"}},
 	})
 	input := forwardingInput(specific, broad)
-	got, err := LowerHTTPForwarding(compileLogical(t, input))
+	got, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestForwardingPrioritiesInterleaveRulesAcrossRoutes(t *testing.T) {
 		t.Fatalf("priorities must interleave across Routes and rules: %v", priorities)
 	}
 	slices.Reverse(input.Routes)
-	permuted, err := LowerHTTPForwarding(compileLogical(t, input))
+	permuted, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil || !reflect.DeepEqual(got, permuted) {
 		t.Fatalf("Route input order changed physical mapping: %v", err)
 	}
@@ -125,6 +125,12 @@ func TestForwardingRejectsUnrepresentableRulesWithoutPartialPlan(t *testing.T) {
 		change func(*gatewayv1.HTTPRoute)
 	}{
 		{name: "missing backend", change: func(r *gatewayv1.HTTPRoute) { r.Spec.Rules[0].BackendRefs[0].Name = "missing" }},
+		{name: "omitted backend", change: func(r *gatewayv1.HTTPRoute) { r.Spec.Rules[0].BackendRefs = nil }},
+		{name: "empty backend list", change: func(r *gatewayv1.HTTPRoute) { r.Spec.Rules[0].BackendRefs = []gatewayv1.HTTPBackendRef{} }},
+		{name: "redirect", change: func(r *gatewayv1.HTTPRoute) {
+			r.Spec.Rules[0].BackendRefs = nil
+			r.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{}}}
+		}},
 		{name: "multiple backends", change: func(r *gatewayv1.HTTPRoute) {
 			r.Spec.Rules[0].BackendRefs = append(r.Spec.Rules[0].BackendRefs, r.Spec.Rules[0].BackendRefs[0])
 		}},
@@ -137,9 +143,9 @@ func TestForwardingRejectsUnrepresentableRulesWithoutPartialPlan(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			route := logicalRoute("specific", "/api")
 			test.change(&route)
-			got, err := LowerHTTPForwarding(compileLogical(t, forwardingInput(logicalRoute("broad", "/"), route)))
+			got, err := LowerHTTPRouting(compileLogical(t, forwardingInput(logicalRoute("broad", "/"), route)))
 			var diagnostic *Diagnostic
-			if !errors.As(err, &diagnostic) || !reflect.DeepEqual(got, HTTPForwarding{}) {
+			if !errors.As(err, &diagnostic) || !reflect.DeepEqual(got, HTTPRouting{}) {
 				t.Fatalf("unsupported rule produced a partial forwarding plan: %#v, %v", got, err)
 			}
 		})
@@ -151,7 +157,7 @@ func TestForwardingIgnoresUnattachedRouteWithoutChangingAcceptedTraffic(t *testi
 	rejected := logicalRoute("unattached", "/private")
 	rejected.Spec.ParentRefs[0].SectionName = ptr.To(gatewayv1.SectionName("missing"))
 	rejected.Spec.Rules[0].BackendRefs[0].Name = "missing"
-	got, err := LowerHTTPForwarding(compileLogical(t, forwardingInput(accepted, rejected)))
+	got, err := LowerHTTPRouting(compileLogical(t, forwardingInput(accepted, rejected)))
 	if err != nil || len(got.Routes) != 1 || got.Routes[0].Source.Name != accepted.Name {
 		t.Fatalf("unattached Route affected accepted forwarding: %#v, %v", got, err)
 	}
@@ -160,7 +166,7 @@ func TestForwardingIgnoresUnattachedRouteWithoutChangingAcceptedTraffic(t *testi
 func TestForwardingIncludesEmptyListeners(t *testing.T) {
 	input := forwardingInput()
 	input.Gateway.Spec.Listeners = append(input.Gateway.Spec.Listeners, gatewayv1.Listener{Name: "other", Port: 8080, Protocol: gatewayv1.HTTPProtocolType})
-	got, err := LowerHTTPForwarding(compileLogical(t, input))
+	got, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil || len(got.Listeners) != 2 || len(got.Routes) != 0 {
 		t.Fatalf("empty listener mapping = %#v, %v", got, err)
 	}
@@ -181,14 +187,14 @@ func TestForwardingPreservesCrossNamespaceAuthorization(t *testing.T) {
 			To:   []gatewayv1.ReferenceGrantTo{{Group: "", Kind: "Service", Name: ptr.To(gatewayv1.ObjectName("backend"))}},
 		},
 	}}
-	got, err := LowerHTTPForwarding(compileLogical(t, input))
+	got, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil || len(got.Routes) != 1 || got.Routes[0].Rules[0].Backend.Service.Namespace != "backend" {
 		t.Fatalf("authorized cross-namespace forwarding = %#v, %v", got, err)
 	}
 	input.ReferenceGrants = nil
-	got, err = LowerHTTPForwarding(compileLogical(t, input))
+	got, err = LowerHTTPRouting(compileLogical(t, input))
 	var diagnostic *Diagnostic
-	if !errors.As(err, &diagnostic) || diagnostic.Reason != string(gatewayv1.RouteReasonRefNotPermitted) || !reflect.DeepEqual(got, HTTPForwarding{}) {
+	if !errors.As(err, &diagnostic) || diagnostic.Reason != string(gatewayv1.RouteReasonRefNotPermitted) || !reflect.DeepEqual(got, HTTPRouting{}) {
 		t.Fatalf("revoked reference produced a forwarding plan: %#v, %v", got, err)
 	}
 }
@@ -206,7 +212,7 @@ func TestForwardingUnionsSameGatewayParentAttachments(t *testing.T) {
 		{Name: "wildcard", Port: 80, Protocol: gatewayv1.HTTPProtocolType, Hostname: ptr.To(gatewayv1.Hostname("*.example.com"))},
 	}
 	logical := compileLogical(t, input)
-	got, err := LowerHTTPForwarding(logical)
+	got, err := LowerHTTPRouting(logical)
 	if err != nil || len(got.Routes) != 1 || len(got.Routes[0].Rules[0].Spec.Matches) != 1 {
 		t.Fatalf("parent attachments duplicated a physical match: %#v, %v", got, err)
 	}
@@ -216,7 +222,7 @@ func TestForwardingUnionsSameGatewayParentAttachments(t *testing.T) {
 		}
 	}
 	input.Routes[0].Spec.ParentRefs = input.Routes[0].Spec.ParentRefs[:1]
-	after, err := LowerHTTPForwarding(compileLogical(t, input))
+	after, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil || !reflect.DeepEqual(got, after) {
 		t.Fatalf("removing a redundant attachment changed forwarding: %v", err)
 	}
@@ -228,7 +234,7 @@ func TestForwardingPreservesValidListenersWhenSiblingsAreRejected(t *testing.T) 
 		{Name: "first", Protocol: gatewayv1.HTTPProtocolType, Port: 80},
 		{Name: "survivor", Protocol: gatewayv1.HTTPProtocolType, Port: 8080},
 	}
-	before, err := LowerHTTPForwarding(compileLogical(t, input))
+	before, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +242,7 @@ func TestForwardingPreservesValidListenersWhenSiblingsAreRejected(t *testing.T) 
 		gatewayv1.Listener{Name: "conflict", Protocol: gatewayv1.HTTPProtocolType, Port: 80},
 		gatewayv1.Listener{Name: "unsupported", Protocol: gatewayv1.TCPProtocolType, Port: 8080},
 	)
-	after, err := LowerHTTPForwarding(compileLogical(t, input))
+	after, err := LowerHTTPRouting(compileLogical(t, input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +255,7 @@ func TestForwardingPreservesValidListenersWhenSiblingsAreRejected(t *testing.T) 
 		t.Fatalf("surviving match changed: got %#v, before %#v", matches, original)
 	}
 	input.Gateway.Spec.Listeners = append(input.Gateway.Spec.Listeners[:1], input.Gateway.Spec.Listeners[2:]...)
-	if _, err := LowerHTTPForwarding(compileLogical(t, input)); err == nil {
+	if _, err := LowerHTTPRouting(compileLogical(t, input)); err == nil {
 		t.Fatal("Gateway without a valid HTTP listener produced a plan")
 	}
 }

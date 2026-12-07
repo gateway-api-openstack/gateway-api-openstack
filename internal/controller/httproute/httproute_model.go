@@ -161,7 +161,7 @@ func (r *Reconciler) buildValidatedRouteModel(
 	// admission boundary separate from the complete physical mapping, which
 	// also supports several Routes and interleaved rule priorities.
 	logical := inputs.selectedRoute(route)
-	forwarding, err := model.LowerHTTPForwarding(logical)
+	forwarding, err := model.LowerHTTPRouting(logical)
 	if err != nil {
 		return cloud.RouteSpec{}, newRouteBuildError(routeErrorUnsupported, "%s", err)
 	}

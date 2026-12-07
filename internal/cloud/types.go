@@ -140,6 +140,13 @@ type HeaderMatch struct {
 	Value string
 }
 
+// HTTPRedirect replaces the request origin while retaining its path and query.
+// Prefix contains an absolute HTTP or HTTPS origin without a trailing slash.
+type HTTPRedirect struct {
+	Prefix     string
+	StatusCode int
+}
+
 // RouteMatchSpec identifies one normalized match alternative on a physical
 // listener. Priority orders matches across all Routes on that listener.
 type RouteMatchSpec struct {
@@ -151,17 +158,19 @@ type RouteMatchSpec struct {
 	PathType   PathMatchType
 	PathValue  string
 	Headers    []HeaderMatch
+	Redirect   *HTTPRedirect
 }
 
-// RouteRuleSpec describes a single-backend rule and its policy alternatives.
+// RouteRuleSpec describes a forwarding or redirect rule and its alternatives.
 // Index identifies the rule's slot in the owning HTTPRoute.
+// Every match has the same action type. Redirect rules have no members.
 type RouteRuleSpec struct {
 	Index   int
 	Members []Member
 	Matches []RouteMatchSpec
 }
 
-// RouteSpec describes all forwarding resources owned by one exact HTTPRoute.
+// RouteSpec describes all routing resources owned by one exact HTTPRoute.
 type RouteSpec struct {
 	Identity                Identity
 	Gateway                 GatewayState
