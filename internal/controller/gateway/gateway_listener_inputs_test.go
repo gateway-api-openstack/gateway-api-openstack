@@ -85,18 +85,28 @@ func TestListenerInputsFollowRotationRevocationAndDeletion(t *testing.T) {
 	second := *gateway.Spec.Listeners[0].DeepCopy()
 	second.Name = "second"
 	second.Port = 8443
-	gateway.Spec.Listeners = append(gateway.Spec.Listeners, second)
-	kubeClient := rawIndexedFakeClientBuilder(testScheme(t), testConfig()).WithObjects(gateway, class, grant, secret).Build()
+	local := *gateway.Spec.Listeners[0].DeepCopy()
+	local.Name = "local"
+	local.Port = 9443
+	local.TLS.CertificateRefs[0] = gatewayv1.SecretObjectReference{Name: "local"}
+	localSecret := secret.DeepCopy()
+	localSecret.Namespace = gateway.Namespace
+	localSecret.Name = "local"
+	localSecret.UID = "local-uid"
+	localSecret.Data[corev1.TLSCertKey] = []byte("local-certificate")
+	gateway.Spec.Listeners = append(gateway.Spec.Listeners, second, local)
+	kubeClient := rawIndexedFakeClientBuilder(testScheme(t), testConfig()).WithObjects(gateway, class, grant, secret, localSecret).Build()
 	reader := &certificateInputReader{Reader: kubeClient}
 	reconciler := &Reconciler{APIReader: reader, Config: testConfig()}
 	input, err := reconciler.collectListenerInputs(t.Context(), gateway)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(input.Secrets) != 1 || len(reader.secretReads) != 1 || reader.grantLists != 1 {
+	if len(input.Secrets) != 2 || len(reader.secretReads) != 2 || reader.grantLists != 1 {
 		t.Fatalf("shared certificate was not read once: secrets=%d reads=%d grants=%d", len(input.Secrets), len(reader.secretReads), reader.grantLists)
 	}
 	before := input.Secrets[0].DeepCopy()
+	localBefore := input.Secrets[1].DeepCopy()
 	var current corev1.Secret
 	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(secret), &current); err != nil {
 		t.Fatal(err)
@@ -106,19 +116,25 @@ func TestListenerInputsFollowRotationRevocationAndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotated, err := reconciler.collectListenerInputs(t.Context(), gateway)
-	if err != nil || len(rotated.Secrets) != 1 {
+	if err != nil || len(rotated.Secrets) != 2 {
 		t.Fatalf("rotation observation: %v", err)
 	}
 	if rotated.Secrets[0].ResourceVersion == before.ResourceVersion || !reflect.DeepEqual(input.Secrets[0], *before) {
 		t.Fatal("rotation reused the old revision or mutated an earlier observation")
+	}
+	if !reflect.DeepEqual(rotated.Secrets[1], *localBefore) {
+		t.Fatal("rotation changed the unrelated certificate observation")
 	}
 	if err := kubeClient.Delete(t.Context(), grant); err != nil {
 		t.Fatal(err)
 	}
 	reader.secretReads = nil
 	revoked, err := reconciler.collectListenerInputs(t.Context(), gateway)
-	if err != nil || len(revoked.Secrets) != 0 || len(reader.secretReads) != 0 {
-		t.Fatalf("revoked reference read a payload: err=%v reads=%d", err, len(reader.secretReads))
+	if err != nil || len(revoked.Secrets) != 1 || !reflect.DeepEqual(reader.secretReads, []types.NamespacedName{client.ObjectKeyFromObject(localSecret)}) {
+		t.Fatalf("revocation did not restrict payload reads: err=%v reads=%v", err, reader.secretReads)
+	}
+	if !reflect.DeepEqual(revoked.Secrets[0], *localBefore) {
+		t.Fatal("revocation removed or changed the unrelated certificate observation")
 	}
 	grant.ResourceVersion = ""
 	if err := kubeClient.Create(t.Context(), grant); err != nil {
@@ -127,9 +143,13 @@ func TestListenerInputsFollowRotationRevocationAndDeletion(t *testing.T) {
 	if err := kubeClient.Delete(t.Context(), &current); err != nil {
 		t.Fatal(err)
 	}
+	reader.secretReads = nil
 	absent, err := reconciler.collectListenerInputs(t.Context(), gateway)
-	if err != nil || len(absent.Secrets) != 0 || len(reader.secretReads) != 1 {
+	if err != nil || len(absent.Secrets) != 1 || len(reader.secretReads) != 2 {
 		t.Fatalf("absent Secret observation: err=%v reads=%d", err, len(reader.secretReads))
+	}
+	if !reflect.DeepEqual(absent.Secrets[0], *localBefore) {
+		t.Fatal("deletion removed or changed the unrelated certificate observation")
 	}
 }
 
