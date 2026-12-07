@@ -112,14 +112,11 @@ type RequestObserver interface {
 	ObserveRequest(RequestObservation)
 }
 
-type requestObservingRoundTripper struct {
-	next       http.RoundTripper
-	classifier requestServiceClassifier
-	observer   RequestObserver
-}
-
-func (t *requestObservingRoundTripper) RoundTrip(request *http.Request) (response *http.Response, err error) {
-	service := t.classifier.classify(request)
+// send records only requests admitted by the shared transport.
+func (t *rateLimitedRoundTripper) send(request *http.Request, service RequestService) (response *http.Response, err error) {
+	if t.observer == nil {
+		return t.next.RoundTrip(request)
+	}
 	method := classifyRequestMethod(request)
 	t.observer.ObserveRequestStart(RequestStartObservation{
 		Service: service,
@@ -137,34 +134,18 @@ func (t *requestObservingRoundTripper) RoundTrip(request *http.Request) (respons
 	return t.next.RoundTrip(request)
 }
 
-func installRequestObserver(
+func (t *rateLimitedRoundTripper) configureServices(
 	provider *gophercloud.ProviderClient,
 	loadBalancerClient, networkClient *gophercloud.ServiceClient,
 	observer RequestObserver,
 ) {
-	observing := &requestObservingRoundTripper{
-		classifier: newRequestServiceClassifier(
-			serviceEndpoint{service: RequestServiceKeystone, rawURL: provider.IdentityEndpoint},
-			serviceEndpoint{service: RequestServiceKeystone, rawURL: provider.IdentityBase},
-			serviceEndpoint{service: RequestServiceOctavia, rawURL: loadBalancerClient.ResourceBaseURL()},
-			serviceEndpoint{service: RequestServiceNeutron, rawURL: networkClient.ResourceBaseURL()},
-		),
-		observer: observer,
-	}
-
-	// Keep the process-wide limiter as the outer transport. This records only
-	// requests that reach the underlying HTTP transport, and it leaves the
-	// existing throttling and deadline behavior unchanged.
-	if limited, ok := provider.HTTPClient.Transport.(*rateLimitedRoundTripper); ok {
-		observing.next = limited.next
-		limited.next = observing
-		return
-	}
-	observing.next = provider.HTTPClient.Transport
-	if observing.next == nil {
-		observing.next = http.DefaultTransport
-	}
-	provider.HTTPClient.Transport = observing
+	t.classifier = newRequestServiceClassifier(
+		serviceEndpoint{service: RequestServiceKeystone, rawURL: provider.IdentityEndpoint},
+		serviceEndpoint{service: RequestServiceKeystone, rawURL: provider.IdentityBase},
+		serviceEndpoint{service: RequestServiceOctavia, rawURL: loadBalancerClient.ResourceBaseURL()},
+		serviceEndpoint{service: RequestServiceNeutron, rawURL: networkClient.ResourceBaseURL()},
+	)
+	t.observer = observer
 }
 
 type serviceEndpoint struct {

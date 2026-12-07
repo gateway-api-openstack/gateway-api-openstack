@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,6 +56,27 @@ func TestProviderProgressRequeueAfter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProviderFailureRespectsRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cause := cloud.NewRateLimitError(time.Now().Add(2*time.Second), errors.New("private provider response"))
+		policy, ok := ProviderFailurePolicyFor(cause)
+		if !ok || policy.ReturnError || policy.EmitEvent || policy.Reason != ProviderReasonRateLimited {
+			t.Fatalf("policy = %+v", policy)
+		}
+		for _, failure := range []func(ProviderFailurePolicy, error, string) (ctrl.Result, error){ProviderFailureResult, ProviderFinalizationFailureResult} {
+			result, err := failure(policy, cause, "uid")
+			if err != nil || result.RequeueAfter != 2*time.Second {
+				t.Fatalf("retry = %v, %v, want exactly two seconds", result, err)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		policy, ok = ProviderFailurePolicyFor(cause)
+		if !ok || !policy.ReturnError || policy.RequeueAfter != 0 {
+			t.Fatalf("expired hint must preserve workqueue backoff: %+v", policy)
+		}
+	})
 }
 
 func TestOpenStackResyncAfterIsStableAndBounded(t *testing.T) {

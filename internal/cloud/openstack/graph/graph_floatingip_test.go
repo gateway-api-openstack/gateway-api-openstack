@@ -695,6 +695,11 @@ func TestGatewayBootstrapAllocatesFloatingIPAfterListener(t *testing.T) {
 }
 
 func TestFloatingIPQuotaRecoveryObservesBeforeAllocatingAgain(t *testing.T) {
+	t.Run("create acknowledged", func(t *testing.T) { testFloatingIPAllocationRecovery(t, false) })
+	t.Run("create response lost", func(t *testing.T) { testFloatingIPAllocationRecovery(t, true) })
+}
+
+func testFloatingIPAllocationRecovery(t *testing.T, loseCreateResponse bool) {
 	identity := safetyTestIdentity(t)
 	requests := &gatewayTransitionRequests{}
 	quotaBlocked := true
@@ -732,6 +737,12 @@ func TestFloatingIPQuotaRecoveryObservesBeforeAllocatingAgain(t *testing.T) {
 			}
 			allocated["id"], allocated["project_id"] = "replacement-fip", "project-a"
 			allocated["fixed_ip_address"], allocated["floating_ip_address"] = "192.0.2.10", "203.0.113.20"
+			if loseCreateResponse {
+				// Neutron committed the allocation, but the client sees a truncated 201.
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			safetyWriteJSON(t, w, map[string]any{"floatingip": allocated})
 		default:
@@ -751,7 +762,11 @@ func TestFloatingIPQuotaRecoveryObservesBeforeAllocatingAgain(t *testing.T) {
 	// real quota or require a Kubernetes edit to resume the same desired graph.
 	quotaBlocked = false
 	result, err := provider.ReconcileGatewayGraph(t.Context(), spec)
-	if err != nil || result.Outcome.State != cloud.OutcomeProgressing || attempts != 3 {
+	if loseCreateResponse {
+		if !errors.Is(err, cloud.ErrRetryableService) || result.Gateway.State.FloatingIPAddress != "" {
+			t.Fatalf("uncertain allocation = %+v, error = %v", result, err)
+		}
+	} else if err != nil || result.Outcome.State != cloud.OutcomeProgressing || attempts != 3 {
 		t.Fatalf("quota recovery = %+v, %v, attempts=%d", result, err, attempts)
 	}
 	// A fresh adapter must rediscover the successful allocation. It cannot rely
