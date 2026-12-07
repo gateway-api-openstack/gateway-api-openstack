@@ -10,8 +10,8 @@ On November 17, 2026, the HTTP mapping and binding scope below was accepted for 
 This scope covers typed HTTP child identities, listener grouping, per-Gateway Route bindings and complete inventory, and ordinary forwarding through the existing graph writer.
 It permits the corresponding local compiler, controller, adapter, and lifecycle tests without a migration layer.
 The controller retains explicit admission limits wherever the missing response and action-ordering APIs prevent safe activation.
-This scoped approval does not accept weighted backend mapping, certificate publication, new upstream APIs, or a conformance claim.
-Those sections remain proposed and retain their verification gates.
+That approval did not select weighted backend mapping, certificate publication, new upstream APIs, or a conformance claim.
+The subsequent directions in ADR 0008 retain the implementation and verification gates for those features.
 
 Accepted follow-up work includes listener partial validity, certificate input observation, reusable HTTP and Endpoint E2E scenarios, and a pinned conformance runner.
 Keep valid HTTP listeners and their owned resources when a sibling is invalid, and remove only the rejected listener's forwarding resources after the new status is durable.
@@ -19,6 +19,30 @@ Observe Secret metadata through indexed watches, authorize certificate reference
 This does not enable certificate publication or HTTPS programming.
 The E2E additions retain the configured resource budget, while the unmodified conformance suite requires an explicitly dedicated cluster and OpenStack project.
 Diagnostic runs may evaluate unadvertised behavior without changing GatewayClass feature declarations or claiming conformance.
+
+The development scope also includes logical HTTP error outcomes and their ordering with forwarding and redirects.
+Retain the unmatched 404 response separately from Route matches, and preserve each invalid backend's required 500 share at its original match priority.
+Reuse the existing match ordering and backend groups without selecting a new Octavia resource layout.
+This scope does not enable cloud response actions or remove the concurrent Route and rule admission limits.
+Physical response resources still require an accepted ownership and lifecycle design, a verified action-ordering API, and capability checks.
+
+On November 27, 2026, [ADR 0008](0008-http-response-and-certificate-boundaries.md) accepted the HTTP response ownership and certificate publication directions and recorded the backend mapping conclusion.
+It supersedes the open direction choices below while retaining their API and verification requirements.
+
+The same development approval covers fixed-hostname redirects through the existing Octavia `REDIRECT_PREFIX` action and shared validation of the physical L7 predicates.
+Keep the current one-Route and one-rule admission limits, require an explicit hostname and no backend references, and support only 301 and 302 responses.
+Use the accepting HTTP listener's scheme and port while retaining the request path and query.
+Explicit scheme, port, and path replacement remain Extended work outside this scope.
+Require configured Octavia API version 2.9 or later, with server support checked by the existing class topology discovery.
+The internal capability value is derived at startup rather than supplied through a new opt-in flag.
+Do not change `supportedFeatures` on the strength of local tests.
+
+A redirect uses the existing Route, rule, match, and predicate identities without a pool, member, or health monitor.
+Changing between forwarding and redirect keeps the policy identity, disables it during configuration changes, and enables it after its predicates and target are ready.
+Before retiring a former backend, observe that no policy still references its pool.
+Reject forwarding and redirect actions combined on one physical listener, including conflicting preserved fragments.
+This limited mapping does not resolve the broader action-ordering dependency or the response transitions in ADR 0008.
+The controller and provider use the same SDK-free predicate expansion to reject unrepresentable input before a new Route binding or cloud mutation.
 
 ## Context
 
@@ -168,7 +192,7 @@ Keep invalid backend shares in the routing decision so they receive the required
 Distinguish an omitted backend list from an unresolved reference when setting status.
 Use the upstream response and filter primitives identified in the feasibility assessment rather than an error server or an approximate Octavia action.
 
-Flattening all endpoints into one pool is a candidate, not the selected implementation.
+The initial single-pool candidate flattened endpoints after accounting for their Service contributions.
 The local exhaustive weight check finds exact uniform-per-Service member weights for small ratios and counterexamples within Octavia's integer range of 0 to 256.
 Exact integer representation of every ratio is not required: the pinned [weight contract](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/shared_types.go#L315) allows an implementation precision error for nonzero weights.
 Keep a documented precision bound separate from the statistical tolerance of a finite traffic sample.
@@ -179,12 +203,12 @@ For equal-weight Services with endpoints `A={shared, unique}` and `B={shared}`, 
 Deduplicating a union with equal endpoint weights gives one half instead.
 This is a counterexample to that simple flattening strategy, not a requirement for uniform endpoint selection within every Service.
 
-First evaluate a normalized single-pool mapping for valid backend groups using the existing member API.
-Account for each Service's contribution when endpoint addresses overlap, without creating duplicate members.
-Compare it with selection among separate Service pools only if the normalization fails the documented semantics or precision bound.
-A new weighted pool API is a candidate solution, not an assumed prerequisite.
+The initial evaluation used a normalized single-pool mapping for valid backend groups with the existing member API.
+It accounted for overlapping endpoint contributions without creating duplicate members.
+ADR 0008 rejects this candidate as a complete Core mapping because it cannot retain invalid and empty backend outcomes.
+A weighted-pool API remains one possible upstream solution rather than an assumed API shape.
 
-Before accepting either mapping, verify weight zero, unequal endpoint counts, rounding, overlapping endpoints, endpoint churn, unhealthy groups, invalid backend shares, and connection reuse.
+Any replacement mapping must verify weight zero, unequal endpoint counts, rounding, overlapping endpoints, endpoint churn, unhealthy groups, invalid backend shares, and connection reuse.
 Keep an invalid reference separate from a valid Service with no ready endpoints.
 The [pinned HTTPRoute contract](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/httproute_types.go#L270) requires the invalid share to return 500 and recommends 503 for an empty Service.
 This proposal follows that 503 recommendation and preserves the selected Service's share rather than silently moving it to another Service.
@@ -230,8 +254,8 @@ Cleanup removes listener references before deleting owned certificate Secrets, a
 Grant revocation must stop using the revoked reference even when it prevents uninterrupted traffic.
 Never fall back to a previous certificate whose reference is no longer authorized.
 
-Managed certificate ownership remains an unresolved acceptance gate.
-Before enabling a certificate writer, select and verify a mechanism that survives a lost create response before metadata or a checkpoint is stored, and supports project-scoped discovery, duplicate rejection, and safe deletion.
+ADR 0008 selects payload ownership as the first certificate publication direction.
+Before enabling a certificate writer, verify that it survives a lost create response before metadata or a checkpoint is stored and supports project-scoped discovery, duplicate rejection, and safe deletion.
 Names, creator IDs, ACLs, and cached references alone do not meet this repository's identity requirements.
 
 Prefer to investigate structured ownership in the PKCS12 payload before requiring a Barbican server extension.
@@ -257,7 +281,8 @@ Do not claim orphan-free recovery until those cases pass through the actual Barb
 Acceptance also requires malformed and duplicate attributes, two Gateways using the same certificate, reference revocation during rotation, listener references surviving a restart, and deletion with lost payload access.
 Verify default and SNI selection for exact and wildcard listener hostnames, including certificates with overlapping SANs, before assuming that a list of certificate references preserves logical listener selection.
 The [SNI assessment](../conformance-feasibility.md#certificate-selection-on-a-shared-https-port) identifies the missing hostname association and the conditional Octavia extension.
-No payload ownership mechanism or Barbican extension is accepted by this proposal alone.
+The codec, storage, and recovery evidence required by ADR 0008 remains outstanding.
+A Barbican extension is not required unless the selected payload path proves insufficient.
 
 An optional reference to an operator-managed Barbican certificate is a separate proposed input.
 The controller would manage only its owned Listener's reference, never the external certificate's payload, ACL, rotation, or deletion.
@@ -269,6 +294,9 @@ It is not certificate adoption and cannot replace standard Secret support for Co
 Keep API availability, environmental connectivity, and conformance evidence separate.
 The current Octavia and Neutron capability checks continue to govern the implemented network modes under ADR 0004.
 Future Core actions need explicit checks for the required APIs.
+Before enabling HTTP responses, implement the ownership boundaries from ADR 0008 and verify the selected API's lifecycle for responses without pools, including transitions to and from forwarding.
+Verify that the API selects the winning match before executing its action.
+Configurable REJECT codes alone do not establish that ordering.
 Support claims and phase completion additionally require named released Octavia versions.
 Development integration may use pinned upstream patches under the [roadmap sequence](../../../ROADMAP.md#develop-and-verify-one-feature-at-a-time) once the corresponding scoped design is accepted.
 That design must identify the provisional API contract, capability checks, and tests to revisit when the upstream API changes.

@@ -186,8 +186,9 @@ Live proofs require an approved resource scope and cleanup evidence.
 
 Phase completion gates do not require all development to run sequentially.
 Start independent compiler, reference, and status work after accepting its scoped design, without waiting for every Octavia extension or every Phase 4 live test.
-ADR 0005 remains proposed.
-Record independently settled decisions in focused ADRs and leave unresolved mappings in ADR 0005.
+ADR 0005 records the accepted HTTP mapping and the remaining physical API questions.
+[ADR 0008](docs/design/adr/0008-http-response-and-certificate-boundaries.md) settles HTTP response ownership, the backend mapping direction, and the certificate publication boundary.
+Its development approval does not remove the external implementation dependencies.
 
 Begin with listener and route attachment, deterministic forwarding rules, and backend reference authorization using existing Octavia primitives.
 [ADR 0007](docs/design/adr/0007-direct-endpoint-members.md) permits local Endpoint mode implementation while the development network is prepared.
@@ -282,55 +283,87 @@ Every feature that the controller does declare still needs its full conformance 
 
 Accept each unresolved physical mapping from [ADR 0005](docs/design/adr/0005-core-resource-mapping.md) before implementing it.
 This does not require unrelated Phase 4 work to finish first.
+The three directions in ADR 0008 are approved for development and do not need to be chosen again.
 Reuse the logical model, input collection, and reference watches already implemented under ADRs 0006 and 0007.
 The logical compiler includes Core request header and redirect filters and validates supplied TLS Secrets.
 The HTTP lowerer and adapter cover multiple listeners, Routes, and rules in local tests, while runtime activation of concurrent Routes and rules still requires the error handling below.
 
 ### Remaining work
 
-Continue with required response behavior and rule partial validity before enabling concurrent Routes and rules.
-Endpoint traffic validation and certificate ownership design can proceed in parallel.
-Follow the [implementation sequence in ADR 0005](docs/design/adr/0005-core-resource-mapping.md#capability-and-implementation-gates), accepting each scoped decision before implementation.
-Typed child identities, per-Gateway Route bindings, complete live inventory, indexed reference events, and ordinary HTTP forwarding are implemented locally.
-Unit, adapter, and API server tests cover ownership, binding conflicts, parent removal, listener replacement, restart, and converged no-op behavior.
-Listener partial validity, authorized Secret input observation, HTTP and Endpoint E2E scenarios, and the pinned conformance runner are implemented locally.
+Finish work that uses existing APIs through local implementation and live validation without waiting for unrelated upstream extensions.
+Track external dependencies separately, including client libraries as well as OpenStack services.
+Completing the independent work does not close the full Core milestone.
 
-- [ ] Connect the logical HTTP model to multiple listeners, routes, parents, rules, and matches in Octavia.
-  Physical listener grouping, child identity, multiple parents and matches, exact and wildcard hostnames, complete-path-element paths, exact headers, and deterministic forwarding order have local coverage.
-  Enable concurrent Routes and rules after their backend failure behavior is representable.
-  Listener partial validity has local coverage, while invalid rules and backend shares still need their required response behavior.
-  Verify listener conditions, `attachedRoutes`, and observed generations through real cloud updates and deletion.
-- [ ] Complete cross-namespace inventory, bindings, provisioning, and status.
-  The [binding design](docs/design/adr/0005-core-resource-mapping.md#parent-bindings-and-live-inventory), `allowedRoutes`, namespace selectors, parent sections, and Service ReferenceGrants are implemented for ordinary HTTP forwarding.
-  Service and certificate reference observation now follows grant changes.
-  Complete the required backend error response after grant revocation and the certificate publication lifecycle.
-  Verify that these transitions preserve unrelated traffic in OpenStack.
-- [ ] Map Service backend groups to Octavia forwarding resources.
-  Preserve backend weights, weight zero, and the required error share for invalid references as endpoint membership changes.
-  Use the [precision allowance in the pinned specification](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/shared_types.go#L300) and a documented test tolerance rather than requiring exact integer weights for every ratio.
-  Validate unequal endpoint counts, overlapping endpoints, empty groups, and health changes without adding a general failover policy engine.
-- [ ] Implement Core HTTP actions and their ordering.
-  Add route-level RequestHeaderModifier operations and Core RequestRedirect behavior, including hostname replacement and 301 and 302 responses.
-  Preserve request fields that the filter does not replace.
-  Return 404 for unmatched requests, 500 for forwarding rules with omitted or empty backend reference lists, and the required 500 share for invalid references, with the corresponding conditions.
-  Resolve the [Octavia API blockers](docs/design/conformance-feasibility.md#current-api-blockers) for each action and verify its precedence against forwarding rules.
-- [ ] Implement Secret-based terminated HTTPS and safe certificate lifecycle.
-  Secret metadata watches, authorized payload reads, validation, and change diagnostics have local coverage.
-  Connect the accepted certificate publication design to one reference per logical listener and the SNI needed when physical listeners are shared.
-  Prefer one PKCS12 Secret per Gateway certificate revision, subject to the [certificate ownership design](docs/design/conformance-feasibility.md#certificate-transport-and-ownership).
-  Evaluate ownership inside the PKCS12 payload before requiring atomic initial metadata in Barbican, and prove recovery through the actual storage backend.
-  Cover payload redaction, discoverable ownership, replacement, grant revocation, recovery after a lost create response, and deletion of only owned revisions before enabling publication.
-  Verify hostname-to-certificate selection with overlapping SANs and exact and wildcard listeners sharing a port before settling any SNI API extension.
-  Verify traffic during certificate replacement and document interruption limits without promising uninterrupted connections under every failure or upgrade.
-- [ ] Verify Endpoint forwarding in one approved IPv4 environment.
-  Run the reusable `endpointBackends` scenario for ClusterIP, headless, and manually managed EndpointSlice backends under ADR 0007.
-  Verify forward and return traffic, resolved ports, endpoint replacement, draining, and cleanup.
-  Document the CNI, routing, and security prerequisites without changing user Services, foreign network resources, or OCCM graphs.
-  Additional CNIs, IPv6, and managed backend security are outside this milestone.
-- [ ] Complete the profile through the [pinned conformance runner](docs/testing-conformance.md#run-the-pinned-suite).
-  The runner has local configuration, isolation, report, and cleanup tests, but upstream setup still needs the missing controller features and an approved dedicated environment.
-  Run all Core tests and all tests for declared Extended features, retaining the unmodified report and reproducible configuration.
-  Reuse the existing E2E lifecycle checks for feature changes rather than creating a separate test framework.
+HTTP listener grouping, ordinary forwarding, per-Gateway Route bindings, cross-namespace inventory, reference watches, and listener partial validity already have local coverage.
+The HTTP graph source lowers the admitted Routes together using shared backend and Node inputs.
+Concurrent Routes and rules remain disabled because their required failure behavior is not representable yet.
+Do not count the implemented forwarding model as unfinished local work or remove that runtime restriction without its prerequisite.
+
+#### Local implementation
+
+The independent local implementation scope is complete.
+Its live checks and external dependencies remain separate below.
+
+- [x] Implement the scoped fixed-hostname redirect mapping under ADR 0005.
+  Local tests cover listener-derived origins, 301 and 302, pool-free lifecycle, forwarding transitions, restart, identity preservation, and no-op reconciliation.
+  The controller requires API version 2.9 or later, and the `httpRedirect` E2E scenario is ready for live validation.
+- [x] Prove L7 key and value length boundaries and predicate-count limits using the actual shared translation.
+  The [feasibility assessment](docs/design/conformance-feasibility.md#l7-representation-limits) records valid Gateway API inputs outside the current mapping.
+  Both controller admission and the adapter enforce the translated limits.
+- [x] Prepare reusable redirect E2E coverage and [operator procedures](docs/testing-openstack-e2e.md#operator-driven-validation) for the remaining lifecycle and recovery cases.
+  Node lifecycle, topology isolation, broader faults, and bundle transitions use those procedures rather than a new automatic fault framework.
+  Procedure preparation is complete, but the checks remain unrun until their environment and resource scope are approved.
+
+#### External dependencies
+
+The [feasibility assessment](docs/design/conformance-feasibility.md#upstream-work) records the API evidence and proposed upstream work.
+Each row includes controller integration that remains after the dependency is available.
+Neither a logical model nor a rejection test completes that integration.
+
+| Feature | Missing dependency | Remaining controller work |
+| --- | --- | --- |
+| HTTP responses and general Route precedence | Select a winning match independently of its action and express unmatched 404 and rule-specific 500 responses. The REJECT-code proposal alone is insufficient. | Implement the response graph under ADR 0008, safe action transitions, concurrent Routes and rules, rule partial validity, and the required error response after Service grant revocation. |
+| RequestHeaderModifier | Route-scoped header add, set, and remove operations. | Lower validated filters, reconcile their configuration, and preserve match-before-transformation ordering. |
+| RequestRedirect without a replacement hostname | Redirect operations that retain request fields that the filter does not replace. | Connect the logical redirect to the API and verify it with forwarding and error actions. Fixed-hostname mapping is tracked separately above. |
+| Weighted Service backends | Selection that preserves forwarding and error shares, including empty and invalid groups. The evaluated single-pool normalization is excluded by ADR 0008. | Map backend groups, preserve weight zero and invalid shares, and reconcile endpoint and health changes without altering unrelated groups. |
+| Managed Secret-based HTTPS | A maintained Go PKCS12 codec that can write and verify complete ownership attributes, detect duplicate markers, and bound decoding work. This is not an established requirement for a Barbican server extension. | Implement durable revision intent, publication and discovery, lost-response recovery, listener references, rotation, grant revocation, and cleanup under ADR 0008. |
+
+Use the [pinned specification's precision allowance](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/shared_types.go#L300) for weighted distribution and a documented test tolerance.
+The backend proof must include unequal endpoint counts, overlapping endpoints, empty groups, and health changes.
+Certificate lifecycle code belongs in this repository, but the complete feature cannot be counted as independent of the codec dependency.
+Basic TLS termination and Barbican storage already exist.
+Treat atomic initial Barbican metadata as an alternative only if payload ownership proves insufficient.
+SNI hostname-to-certificate selection remains a mapping proof below, not a confirmed requirement for a new API.
+The completed L7 boundary proofs also leave a full Core mapping gap for long paths, header values, and escaped hostnames.
+An alternative representation or an upstream limit change still needs a scoped design, so the local proof does not mark those inputs as supported.
+
+#### Live validation
+
+The [compatibility record](docs/providers/compatibility.md) distinguishes earlier development results from evidence for the revision under test.
+Local and Cluster member transitions, Floating IP recovery and replacement, referenced security checks, restarts, and cleanup have previous live results.
+Repeat affected checks when the implementation, dependencies, or environment changes rather than treating every earlier run as missing.
+
+- [ ] Run `httpRouting` for shared-port HTTP listeners, multiple parents, hostname and path matches, exact headers, listener isolation, cross-namespace forwarding, and reference changes.
+  Verify listener conditions, `attachedRoutes`, observed generations, replacement, and deletion within the current one-Route and one-rule limit.
+  Grant revocation checks can establish that unauthorized forwarding stops, but cannot establish the missing HTTP 500 behavior.
+- [ ] Run `httpRedirect` to verify 301 and 302 responses, `Location`, retained path and query, updates, and deletion.
+  Keep these results separate from general precedence between redirect and forwarding actions.
+- [ ] Run `endpointBackends` for ClusterIP, headless, and manually managed EndpointSlice backends in one approved IPv4 environment.
+  Verify forward and return routing, resolved ports, endpoint replacement, draining, and cleanup under ADR 0007.
+- [ ] Run the remaining Phase 4 lifecycle, isolation, and fault checks once the approved environment and fault mechanisms are available.
+  Enable recurring Cluster and Local runs and leak checks in an approved dedicated environment using an immutable controller image.
+- [ ] Prove hostname-to-certificate selection against existing Octavia APIs with overlapping SANs and exact and wildcard listeners sharing a port.
+  Propose an SNI API extension only if the existing mapping fails the required cases.
+  This experiment does not require enabling controller-managed certificate publication.
+- [ ] After resolving the codec dependency and implementing certificate lifecycle, verify Barbican discovery and recovery, real TLS traffic, rotation, reference revocation, restart, and cleanup.
+  Record interruption limits and verify that unrelated listener traffic remains correct.
+- [ ] Use the existing conformance runner for diagnostics that the implemented profile can exercise.
+  Resolve missing suite setup requirements without weakening fixtures or advertising unverified features.
+  Run all Core tests and all declared Extended tests after the external dependencies and their controller integration are complete.
+  Retain the unmodified report and reproducible configuration.
+
+Close each local implementation item only with its applicable offline checks, and close its live item only with traffic and lifecycle evidence for the tested revision.
+Keep external blockers open explicitly while completing the independent work.
 
 ### Optional follow-up work
 
@@ -367,7 +400,8 @@ The following items do not block Phase 5 unless they are explicitly added to the
 
 ### Upstream implementation listing
 
-During Phase 5 development, seek a Partially Conformant listing once an immutable evaluation release can run the upstream profile and produce an eligible report with explicit gaps.
+During Phase 5 development, consider a Partially Conformant listing only while upstream accepts that status and an immutable evaluation release can produce an eligible profile report.
+This is a temporary option because upstream plans to remove partial conformance in Gateway API v1.8.
 The required setup must succeed in the reusable report runner first.
 The current adapted single-test diagnostic is not a submission artifact.
 Recheck the upstream version window, skip limits, feature declaration requirements, and implementation-list generator at submission time.

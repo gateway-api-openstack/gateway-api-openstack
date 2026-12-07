@@ -37,6 +37,7 @@ ADR 0003 records the owner's subsequent repository transfer and explicit choice 
 ADR 0004 records the scoped Phase 4 implementation request and the decision to leave managed backend security for later design.
 ADR 0006 records the owner's approval of explicit forwarding environments, backend groups, and direct policy attachment while leaving physical mappings and certificate ownership open.
 ADR 0007 permits local Endpoint mode development before the test network is ready, retaining live verification as a support gate.
+ADR 0008 records the owner's HTTP response ownership and certificate publication directions, and the conclusion that member normalization cannot provide the complete weighted backend behavior.
 
 Use one of these statuses:
 
@@ -60,3 +61,4 @@ Clarifications and implementation evidence may be added without changing the ori
 | [0005](0005-core-resource-mapping.md) | HTTP mapping and bindings accepted for development, remainder proposed | Define child identity, listener grouping, parent bindings, and remaining HTTP action, backend, and certificate gates. |
 | [0006](0006-core-model-boundaries.md) | Accepted for development | Define forwarding scope, per-Gateway concurrency, backend groups, and direct policy boundaries. |
 | [0007](0007-direct-endpoint-members.md) | Accepted for development | Add opt-in IPv4 endpoint members with frozen mode, incremental membership, and pending live verification. |
+| [0008](0008-http-response-and-certificate-boundaries.md) | Accepted for development | Define HTTP response ownership, preserve weighted backend outcomes, and require verifiable PKCS12 certificate ownership. |

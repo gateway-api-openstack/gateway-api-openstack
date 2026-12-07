@@ -17,7 +17,7 @@ The [compatibility record](providers/compatibility.md) summarizes the available 
 | Matching | One rule with multiple matches, exact and wildcard hostnames, Exact or PathPrefix paths, and exact headers | Activation of multiple rules and precedence across forwarding, redirects, and error responses |
 | Service inputs | One authorized Service, with NodePort forwarding or opt-in IPv4 Endpoint forwarding | Live proof for ClusterIP, headless, and manually managed EndpointSlice inputs in a verified network environment |
 | Backend selection and errors | One backend | Weighted backends, weight zero, unmatched-request HTTP 404, and required responses for omitted or invalid backends |
-| Filters | No filters | RequestHeaderModifier and Core RequestRedirect behavior |
+| Filters | Fixed-hostname 301 and 302 redirects on HTTP listeners with Octavia API 2.9 or later | Live redirect validation, RequestHeaderModifier, and redirects that preserve the request hostname |
 | References | Authorized Service and certificate input reads, dependency watches, and Secret validation | Required error responses after revocation, certificate publication, and traffic verification |
 | Partial validity and status | Valid HTTP listeners remain programmed when a sibling is rejected, with separate conditions | Invalid rule and backend behavior, plus live lifecycle and status verification |
 
@@ -172,16 +172,16 @@ A diagnostic report does not grant submission eligibility or establish supported
 Before submitting a partial result, make the upstream setup work, publish a reproducible immutable evaluation version, and run the profile with known gaps explicitly identified.
 Keep the suite-generated report unmodified and retain the reasons for skipped tests and earlier failures.
 Do not weaken fixtures, relabel failed tests, or advertise unverified features to obtain a listing.
-The [reporting rules](https://github.com/kubernetes-sigs/gateway-api/blob/a52aff438a5c133b10376fbe45c4096a2b0ce8ff/conformance/reports/README.md) require successful or partial profile results, not failed results.
+The [reporting rules](https://github.com/kubernetes-sigs/gateway-api/blob/main/conformance/reports/README.md) require successful or partial profile results, not failed results.
 
-Under the [conformance levels](https://gateway-api.sigs.k8s.io/docs/conformance/levels/) checked on 2026-11-06, full conformance uses one of the latest two minor releases and partial conformance uses one of the latest three.
-Recheck these windows and the actual list generator when submitting, rather than relying on an older implementation's entry.
-At the reviewed [upstream revision](https://github.com/kubernetes-sigs/gateway-api/tree/a52aff438a5c133b10376fbe45c4096a2b0ce8ff), profile validation adds a limit of five skipped tests to each partial Core or Extended status when evaluated as v1.7, while the list generator still evaluates against v1.6.
-This transition is not a permanent allowance for broad skips.
-Reassess version eligibility, skip limits, and feature declaration rules before scheduling the submission run.
+The [list generator](https://github.com/kubernetes-sigs/gateway-api/blob/main/tools/implist/main.go) checked on December 2, 2026 evaluates against v1.7.
+It accepts v1.7 and v1.6 reports for full conformance, while a v1.5 report can qualify only for partial conformance.
+Its [report validation](https://github.com/kubernetes-sigs/gateway-api/blob/main/conformance/apis/v1/conformancereport.go) rejects more than five skipped tests across all Core and Extended profile results in a report, regardless of that report's Gateway API version.
+The [conformance policy](https://gateway-api.sigs.k8s.io/docs/conformance/levels/) deprecates partial conformance and removes it in Gateway API v1.8.
+Recheck version eligibility, skip limits, and feature declaration rules before scheduling a submission run.
 The repository remains pinned to v1.6.1 until a separate dependency update is reviewed.
 
-Submit the report and [ImplementationListDetails](https://github.com/kubernetes-sigs/gateway-api/blob/a52aff438a5c133b10376fbe45c4096a2b0ce8ff/conformance/list/implementations/README.md) upstream, and generate the list with `make update-implist` in the upstream repository.
+Submit the report and [ImplementationListDetails](https://github.com/kubernetes-sigs/gateway-api/blob/main/conformance/list/implementations/README.md) upstream, and generate the list with `make update-implist` in the upstream repository.
 Follow the [entry procedure](https://gateway-api.sigs.k8s.io/docs/implementations/list/#adding-new-entries) instead of editing the generated implementation page directly.
 Phase 5 completion permits a full Conformant submission without waiting for Phase 6 operations or Phase 7 stability.
 Listing review is independent of those project milestones and does not establish production readiness.
