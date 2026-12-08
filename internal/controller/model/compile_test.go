@@ -110,6 +110,34 @@ func TestCompileHostnamePrecedesPathAndRouteAge(t *testing.T) {
 	}
 }
 
+func TestListenerHostnameDoesNotOverrideRoutePrecedence(t *testing.T) {
+	const host = "shop.eu.example.com"
+	exact := logicalRoute("exact", "/")
+	exact.Spec.Hostnames = []gatewayv1.Hostname{"*.example.com", host}
+	wildcard := logicalRoute("wildcard", "/shop")
+	wildcard.Spec.Hostnames = []gatewayv1.Hostname{"*.example.com", "*.eu.example.com"}
+	broad := logicalRoute("broad", "/shop/cart")
+	broad.Spec.Hostnames = []gatewayv1.Hostname{"*.example.com"}
+	anyHost := logicalRoute("any", "/shop/cart")
+	anyHost.Spec.Rules[0].Matches[0].Path.Type = ptr.To(gatewayv1.PathMatchExact)
+	input := forwardingInput(anyHost, broad, wildcard, exact)
+	input.Gateway.Spec.Listeners[0].Hostname = ptr.To(gatewayv1.Hostname(host))
+	routing, err := LowerHTTPRouting(compileLogical(t, input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"exact": 0, "wildcard": 1, "broad": 2, "any": 3}
+	if len(routing.Routes) != len(want) {
+		t.Fatalf("got %d routes, want %d", len(routing.Routes), len(want))
+	}
+	for _, route := range routing.Routes {
+		matches := route.Rules[0].Spec.Matches
+		if len(matches) != 1 || matches[0].Hostname != host || matches[0].Priority != want[route.Source.Name] {
+			t.Fatalf("route %s matches = %#v", route.Source.Name, matches)
+		}
+	}
+}
+
 func TestCompileScopesParentsAndRetainsProvenance(t *testing.T) {
 	route := logicalRoute("multi-parent", "/")
 	route.Spec.ParentRefs = []gatewayv1.ParentReference{{Name: "another"}, {Name: "shop", SectionName: ptr.To(gatewayv1.SectionName("http"))}}

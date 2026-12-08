@@ -41,6 +41,7 @@ const (
 )
 
 type routeGraphResult struct {
+	references   *metav1.Condition
 	bindingState routeBindingState
 	outcome      cloud.Outcome
 }
@@ -68,23 +69,25 @@ func (r *Reconciler) ensureRouteGraph(
 	if r.Writer == nil {
 		return routeGraphResult{}, fmt.Errorf("gateway graph writer is required")
 	}
-	bindingState, err := r.prepareRouteGraphBinding(ctx, expectedRoute, expectedGateway)
+	prepared, err := r.prepareRouteGraphBinding(ctx, expectedRoute, expectedGateway)
 	if err != nil {
 		return routeGraphResult{}, err
 	}
-	if bindingState != routeBindingReady {
-		return routeGraphResult{bindingState: bindingState}, nil
+	if prepared.bindingState != routeBindingReady {
+		return prepared, nil
 	}
 	if routeProgrammedCheckpointNeeded(r.Config, expectedRoute, expectedGateway) {
-		return routeGraphResult{bindingState: routeBindingStatusPending}, nil
+		prepared.bindingState = routeBindingStatusPending
+		return prepared, nil
 	}
 	expectedIdentity := controller.RouteIdentity(r.Config, expectedGateway, expectedRoute)
 	result, err := r.Writer.ReconcileGraph(ctx, graph.Request{
 		Identity: expectedIdentity,
 		Action:   graph.Ensure, Gateway: expectedGateway, Route: expectedRoute,
 	})
+	prepared.references = result.RouteReferences
 	if err != nil {
-		return routeGraphResult{}, err
+		return prepared, err
 	}
 	var component *cloud.RouteGraphResult
 	for i := range result.Routes {
@@ -101,27 +104,29 @@ func (r *Reconciler) ensureRouteGraph(
 		if err := component.Result.Outcome.Validate(); err != nil {
 			return routeGraphResult{}, fmt.Errorf("validate HTTPRoute component outcome: %w", err)
 		}
-		return routeGraphResult{bindingState: bindingState, outcome: component.Result.Outcome}, nil
+		prepared.outcome = component.Result.Outcome
+		return prepared, nil
 	}
 	if result.Outcome.State == cloud.OutcomeProgressing {
-		return routeGraphResult{bindingState: bindingState, outcome: result.Outcome}, nil
+		prepared.outcome = result.Outcome
+		return prepared, nil
 	}
 	return routeGraphResult{}, fmt.Errorf("provider omitted the ensured HTTPRoute component result")
 }
 
 // prepareRouteGraphBinding persists the binding before the writer can create resources.
-func (r *Reconciler) prepareRouteGraphBinding(ctx context.Context, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) (routeBindingState, error) {
+func (r *Reconciler) prepareRouteGraphBinding(ctx context.Context, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) (routeGraphResult, error) {
 	release, err := graph.Acquire(ctx, r.Coordinator, string(gateway.UID))
 	if err != nil {
-		return routeBindingUnknown, fmt.Errorf("acquire Gateway graph: %w", err)
+		return routeGraphResult{}, fmt.Errorf("acquire Gateway graph: %w", err)
 	}
 	defer release()
 	snapshot, parent, err := r.observeRouteValidationSnapshot(ctx, route, gateway, routeSnapshotForEnsure)
 	if err != nil {
-		return routeBindingUnknown, err
+		return routeGraphResult{}, err
 	}
 	if snapshot.disposition == routeValidationGatewayPending {
-		return routeBindingGatewayPending, nil
+		return routeGraphResult{bindingState: routeBindingGatewayPending}, nil
 	}
 
 	// An unchanged binding needs no checkpoint model. The writer rebuilds the
@@ -130,24 +135,24 @@ func (r *Reconciler) prepareRouteGraphBinding(ctx context.Context, route *gatewa
 	bound := snapshot
 	if err := r.finishRouteBindingSnapshot(&bound, routeSnapshotForEnsure); err == nil &&
 		bound.disposition == routeValidationReady && !routeProgrammedCheckpointNeeded(r.Config, snapshot.route, snapshot.gateway) {
-		return routeBindingReady, nil
+		return routeGraphResult{bindingState: routeBindingReady}, nil
 	}
 	snapshot, err = r.completeRouteValidationSnapshot(ctx, snapshot, parent, routeSnapshotForEnsure)
 	if err != nil {
-		return routeBindingUnknown, err
+		return routeGraphResult{}, err
 	}
 	switch snapshot.disposition {
 	case routeValidationGatewayPending:
-		return routeBindingGatewayPending, nil
+		return routeGraphResult{bindingState: routeBindingGatewayPending}, nil
 	case routeValidationBindingRequired:
 		if _, err := r.bindRouteFromSnapshot(ctx, route, gateway, snapshot); err != nil {
-			return routeBindingUnknown, &routeBindingCheckpointError{err: err}
+			return routeGraphResult{}, &routeBindingCheckpointError{err: err}
 		}
-		return routeBindingPersisted, nil
+		return routeGraphResult{bindingState: routeBindingPersisted}, nil
 	case routeValidationReady:
-		return routeBindingReady, nil
+		return routeGraphResult{bindingState: routeBindingReady, references: snapshot.backends.resolvedReferences(route.UID)}, nil
 	default:
-		return routeBindingUnknown, fmt.Errorf("invalid HTTPRoute validation disposition %d", snapshot.disposition)
+		return routeGraphResult{}, fmt.Errorf("invalid HTTPRoute validation disposition %d", snapshot.disposition)
 	}
 }
 

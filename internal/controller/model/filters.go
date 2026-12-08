@@ -98,7 +98,14 @@ func CompileFilters(rule gatewayv1.HTTPRouteRule) ([]Filter, []Diagnostic) {
 			conflicts = append(conflicts, *incompatibleFilters("RequestRedirect cannot be combined with backendRefs"))
 		}
 	}
-	return result, append(conflicts, diagnostics...)
+	if diagnostics = append(conflicts, diagnostics...); len(diagnostics) != 0 {
+		return result, diagnostics
+	}
+	// Validate duplicates before removing filters that specify no operations.
+	return slices.DeleteFunc(result, func(filter Filter) bool {
+		h := filter.RequestHeaders
+		return h != nil && len(h.Set) == 0 && len(h.Add) == 0 && len(h.Remove) == 0
+	}), nil
 }
 
 func compileRequestHeaders(input *gatewayv1.HTTPHeaderFilter) (*RequestHeaders, *Diagnostic) {

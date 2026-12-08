@@ -23,7 +23,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -47,8 +49,9 @@ const (
 )
 
 type routeBuildError struct {
-	kind    routeErrorKind
-	message string
+	kind       routeErrorKind
+	message    string
+	references *metav1.Condition
 }
 
 func (e *routeBuildError) Error() string { return e.message }
@@ -57,11 +60,8 @@ func newRouteBuildError(kind routeErrorKind, format string, args ...any) error {
 	return &routeBuildError{kind: kind, message: fmt.Sprintf(format, args...)}
 }
 
-// structurallySupportedRoute is the current runtime admission boundary.
-// Multiple rules remain gated until invalid-backend responses cannot fall
-// through to another rule. The pure forwarding mapper supports their layout.
 func structurallySupportedRoute(route *gatewayv1.HTTPRoute) bool {
-	return len(route.Spec.Rules) == 1 && validateRouteStructure(route) == nil
+	return validateRuntimeRouteProfile(route) == nil && validateRouteStructure(route) == nil
 }
 
 func validateRouteStructure(route *gatewayv1.HTTPRoute) error {
@@ -83,15 +83,14 @@ func validateRouteStructure(route *gatewayv1.HTTPRoute) error {
 		if isRedirectRule(rule) {
 			continue
 		}
-		if len(rule.BackendRefs) != 1 {
-			return newRouteBuildError(routeErrorUnsupported, "exactly one backendRef per rule is supported")
+		for _, ref := range rule.BackendRefs {
+			if len(ref.Filters) != 0 {
+				return newRouteBuildError(routeErrorUnsupported, "backendRef filters are not supported")
+			}
 		}
-		backend := rule.BackendRefs[0]
-		if len(backend.Filters) != 0 {
-			return newRouteBuildError(routeErrorUnsupported, "backendRef filters are not supported")
-		}
-		if backend.Weight != nil && *backend.Weight <= 0 {
-			return newRouteBuildError(routeErrorUnsupported, "a single backendRef must have positive weight")
+		backend := forwardingReference(rule)
+		if backend == nil {
+			return newRouteBuildError(routeErrorUnsupported, "exactly one backendRef must have positive weight")
 		}
 		if _, supported := model.BackendServiceReference(route.Namespace, backend.BackendObjectReference); !supported {
 			return newRouteBuildError(routeErrorInvalidKind, "backendRef must refer to a core Service")
@@ -101,6 +100,24 @@ func validateRouteStructure(route *gatewayv1.HTTPRoute) error {
 		}
 	}
 	return nil
+}
+
+// forwardingReference selects the sole traffic-bearing reference. Every
+// declared reference still contributes to ResolvedRefs and its watches.
+func forwardingReference(rule gatewayv1.HTTPRouteRule) *gatewayv1.HTTPBackendRef {
+	var selected *gatewayv1.HTTPBackendRef
+	for i := range rule.BackendRefs {
+		ref := &rule.BackendRefs[i]
+		weight := ptr.Deref(ref.Weight, 1)
+		if weight == 0 {
+			continue
+		}
+		if weight < 0 || selected != nil {
+			return nil
+		}
+		selected = ref
+	}
+	return selected
 }
 
 func (r *Reconciler) buildRouteModelWithReader(
@@ -181,7 +198,7 @@ func (r *Reconciler) buildValidatedRouteModels(
 	for _, route := range routes {
 		identity := controller.RouteIdentity(r.Config, gateway, route)
 		if err := validateRouteBackendInputs(route, mode, inputs); err != nil {
-			return nil, &cloud.GraphError{Identity: identity, Err: err}
+			return nil, inputs.backendError(identity, err)
 		}
 		identities[route.UID] = identity
 	}
@@ -237,7 +254,7 @@ func (r *Reconciler) buildValidatedRouteModels(
 			} else {
 				localNodes, nodeErr := readyBackendNodes(service, rule.Backend.Port, inputs.endpointSlices(rule.Backend.Service))
 				if nodeErr != nil {
-					return nil, &cloud.GraphError{Identity: desired.Identity, Err: nodeErr}
+					return nil, inputs.backendError(desired.Identity, nodeErr)
 				}
 				if nodes == nil {
 					nodes = &corev1.NodeList{}
@@ -248,7 +265,7 @@ func (r *Reconciler) buildValidatedRouteModels(
 				lowered.Members, err = nodePortMembersForNodes(service, rule.Backend.Port.NodePort, topology.NodeAddressType, localNodes, nodes.Items)
 			}
 			if err != nil {
-				return nil, &cloud.GraphError{Identity: desired.Identity, Err: err}
+				return nil, inputs.backendError(desired.Identity, err)
 			}
 			desired.Rules = append(desired.Rules, lowered)
 		}
@@ -262,7 +279,7 @@ func validateRouteBackendInputs(route *gatewayv1.HTTPRoute, mode cloud.MemberMod
 		if isRedirectRule(rule) {
 			continue
 		}
-		reference := rule.BackendRefs[0].BackendObjectReference
+		reference := forwardingReference(rule).BackendObjectReference
 		key, _ := model.BackendServiceReference(route.Namespace, reference)
 		if !model.BackendReferenceAllowed(route.Namespace, key, inputs.input.ReferenceGrants) {
 			return newRouteBuildError(routeErrorRefNotPermitted, "backend Service %s is not permitted by a ReferenceGrant", key)

@@ -162,7 +162,10 @@ type RouteMatch struct {
 	RuleIndex  int
 	MatchIndex int
 	Hostname   string
-	Match      Match
+	// RouteHostname is the most specific declared hostname that covers
+	// Hostname, the intersection with the listener used for the L7 predicate.
+	RouteHostname string
+	Match         Match
 }
 
 func source(object metav1.Object) Source {

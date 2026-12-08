@@ -197,26 +197,38 @@ func routingListenersReady(gateway *gatewayv1.Gateway, attached map[gatewayv1.Se
 }
 
 func (s *openStackSuite) waitRoutingParents(ctx context.Context, key client.ObjectKey, count int) error {
-	domain, _, _ := strings.Cut(s.config.ControllerName, "/")
+	return s.waitRoutingRefs(ctx, key, count, gatewayv1.RouteReasonResolvedRefs)
+}
+
+func (s *openStackSuite) waitRoutingRefs(ctx context.Context, key client.ObjectKey, count int, reason gatewayv1.RouteConditionReason) error {
 	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
 		var route gatewayv1.HTTPRoute
 		if err := s.client.Get(ctx, key, &route); err != nil {
 			return false, err
 		}
-		own := 0
-		for _, parent := range route.Status.Parents {
-			if parent.ControllerName != gatewayv1.GatewayController(s.config.ControllerName) {
-				continue
-			}
-			own++
-			if !exactCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), route.Generation) ||
-				!exactCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs), route.Generation) ||
-				!exactCondition(parent.Conditions, domain+"/Programmed", metav1.ConditionTrue, "Programmed", route.Generation) {
-				return false, nil
-			}
-		}
-		return own == count, nil
+		return routingParentsReady(&route, s.config.ControllerName, count, reason), nil
 	})
+}
+
+func routingParentsReady(route *gatewayv1.HTTPRoute, controllerName string, count int, reason gatewayv1.RouteConditionReason) bool {
+	domain, _, _ := strings.Cut(controllerName, "/")
+	resolved := metav1.ConditionFalse
+	if reason == gatewayv1.RouteReasonResolvedRefs {
+		resolved = metav1.ConditionTrue
+	}
+	own := 0
+	for _, parent := range route.Status.Parents {
+		if parent.ControllerName != gatewayv1.GatewayController(controllerName) {
+			continue
+		}
+		own++
+		if !exactCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), route.Generation) ||
+			!exactCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs), resolved, string(reason), route.Generation) ||
+			!exactCondition(parent.Conditions, domain+"/Programmed", metav1.ConditionTrue, "Programmed", route.Generation) {
+			return false
+		}
+	}
+	return own == count
 }
 
 func (s *openStackSuite) waitRoutingDenied(ctx context.Context, key client.ObjectKey, condition gatewayv1.RouteConditionType, reason gatewayv1.RouteConditionReason) error {
@@ -306,13 +318,8 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	if err := s.waitRoutingDenied(ctx, key, gatewayv1.RouteConditionResolvedRefs, gatewayv1.RouteReasonRefNotPermitted); err != nil {
 		return err
 	}
-	grant := &gatewayv1.ReferenceGrant{ObjectMeta: metav1.ObjectMeta{Namespace: s.config.Namespace, Name: "routing-backend", Annotations: map[string]string{runAnnotation: s.config.RunID}}, Spec: gatewayv1.ReferenceGrantSpec{
-		From: []gatewayv1.ReferenceGrantFrom{{Group: gatewayv1.GroupName, Kind: "HTTPRoute", Namespace: gatewayv1.Namespace(namespace.Name)}},
-		To:   []gatewayv1.ReferenceGrantTo{{Group: "", Kind: "Service", Name: ptr.To(gatewayv1.ObjectName(backendName))}},
-	}}
 	for attempt := 0; attempt < 2; attempt++ {
-		grant.ResourceVersion = ""
-		grant.UID = ""
+		grant := s.routingBackendGrant(route.Namespace, backendName)
 		if err := s.client.Create(ctx, grant); err != nil {
 			return err
 		}
@@ -334,6 +341,9 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 				return fmt.Errorf("revoked Service reference: %w", err)
 			}
 		}
+	}
+	if err := s.verifyZeroWeightReference(ctx, route); err != nil {
+		return fmt.Errorf("zero-weight backend reference: %w", err)
 	}
 	// Namespace selector removal must detach the Route independently of its grant.
 	base := namespace.DeepCopy()
@@ -360,6 +370,83 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 		return err
 	}
 	return s.deleteRoutingNamespace(ctx)
+}
+
+func (s *openStackSuite) routingBackendGrant(fromNamespace, service string) *gatewayv1.ReferenceGrant {
+	return &gatewayv1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.config.Namespace, Name: "routing-" + service, Annotations: map[string]string{runAnnotation: s.config.RunID}},
+		Spec: gatewayv1.ReferenceGrantSpec{
+			From: []gatewayv1.ReferenceGrantFrom{{Group: gatewayv1.GroupName, Kind: "HTTPRoute", Namespace: gatewayv1.Namespace(fromNamespace)}},
+			To:   []gatewayv1.ReferenceGrantTo{{Group: "", Kind: "Service", Name: ptr.To(gatewayv1.ObjectName(service))}},
+		},
+	}
+}
+
+func (s *openStackSuite) verifyZeroWeightReference(ctx context.Context, route *gatewayv1.HTTPRoute) error {
+	before, err := s.readOwnershipAudit(ctx, false)
+	if err != nil {
+		return err
+	}
+	fingerprint := ownershipAuditFingerprint(before.Resources)
+	key := client.ObjectKeyFromObject(route)
+	check := func(reason gatewayv1.RouteConditionReason) error {
+		if err := s.waitRoutingRefs(ctx, key, 1, reason); err != nil {
+			return fmt.Errorf("wait for ResolvedRefs reason %s: %w", reason, err)
+		}
+		if err := s.verifyExternalTraffic(ctx); err != nil {
+			return err
+		}
+		after, err := s.readOwnershipAudit(ctx, false)
+		if err != nil {
+			return err
+		}
+		if ownershipAuditFingerprint(after.Resources) != fingerprint {
+			return fmt.Errorf("changing the zero-weight reference changed the forwarding graph")
+		}
+		return nil
+	}
+	const standby = "standby"
+	spec := route.Spec.DeepCopy()
+	inactive := spec.Rules[0].BackendRefs[0].DeepCopy()
+	inactive.Name, inactive.Weight = standby, ptr.To(int32(0))
+	spec.Rules[0].BackendRefs = append(spec.Rules[0].BackendRefs, *inactive)
+	if err := s.patchRoutingRoute(ctx, key, route.UID, *spec); err != nil {
+		return err
+	}
+	if err := check(gatewayv1.RouteReasonRefNotPermitted); err != nil {
+		return err
+	}
+	grant := s.routingBackendGrant(route.Namespace, standby)
+	if err := s.client.Create(ctx, grant); err != nil {
+		return err
+	}
+	if err := check(gatewayv1.RouteReasonBackendNotFound); err != nil {
+		return err
+	}
+	// A zero-weight backend needs a valid Service port but no endpoints.
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.config.Namespace, Name: standby, Annotations: map[string]string{runAnnotation: s.config.RunID}},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, Ports: []corev1.ServicePort{{Name: "http", Port: listenerPort}}},
+	}
+	if err := s.client.Create(ctx, service); err != nil {
+		return err
+	}
+	if err := check(gatewayv1.RouteReasonResolvedRefs); err != nil {
+		return err
+	}
+	if err := s.deleteMarkedAndWait(ctx, grant, &grant.UID); err != nil {
+		return err
+	}
+	if err := check(gatewayv1.RouteReasonRefNotPermitted); err != nil {
+		return err
+	}
+	if err := s.deleteMarkedAndWait(ctx, service, &service.UID); err != nil {
+		return err
+	}
+	if err := s.patchRoutingRoute(ctx, key, route.UID, route.Spec); err != nil {
+		return err
+	}
+	return check(gatewayv1.RouteReasonResolvedRefs)
 }
 
 func (s *openStackSuite) deleteCrossNamespaceRoute(ctx context.Context) error {

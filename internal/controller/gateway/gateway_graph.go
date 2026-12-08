@@ -34,7 +34,8 @@ func (r *Reconciler) ensureGateway(ctx context.Context, expected *gatewayv1.Gate
 	if r.Writer == nil {
 		return cloud.GatewayGraphResult{}, fmt.Errorf("gateway graph writer is required")
 	}
-	return r.Writer.ReconcileGraph(ctx, graph.Request{Identity: controller.GatewayIdentity(r.Config, expected), Action: graph.Ensure, Gateway: expected})
+	result, err := r.Writer.ReconcileGraph(ctx, graph.Request{Identity: controller.GatewayIdentity(r.Config, expected), Action: graph.Ensure, Gateway: expected})
+	return result.GatewayGraphResult, err
 }
 
 func (r *Reconciler) gatewaySpec(gateway *gatewayv1.Gateway, listeners []gatewayv1.Listener, topology classconfig.Resolved) cloud.GatewaySpec {

@@ -125,6 +125,9 @@ func (r *Reconciler) ObserveRouteGraph(ctx context.Context, request graph.Reques
 			}
 			return graph.RouteInputs{}, err
 		}
+		if request.Route != nil {
+			input.RouteReferences = backends.resolvedReferences(request.Route.UID)
+		}
 		for i := range input.Nodes {
 			node := &input.Nodes[i]
 			if node.Disposition == cloud.GraphEnsure {

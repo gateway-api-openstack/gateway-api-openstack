@@ -67,6 +67,9 @@ func TestUnprogrammableRoutesDoNotBindOrProvision(t *testing.T) {
 	}{
 		{name: "request headers with backend", filters: headers, backends: []gatewayv1.HTTPBackendRef{backend}, message: "route-scoped header operations"},
 		{name: "request headers without backend", filters: headers, message: "route-scoped header operations"},
+		{name: "empty header filter without backend", filters: []gatewayv1.HTTPRouteFilter{{
+			Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{},
+		}}, message: "HTTP 500"},
 		{name: "request hostname redirect", filters: []gatewayv1.HTTPRouteFilter{{
 			Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
 			RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{},

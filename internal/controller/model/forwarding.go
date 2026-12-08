@@ -239,10 +239,19 @@ func forwardingBackend(rule Rule) (BackendGroup, error) {
 	if len(rule.Filters) != 0 {
 		return BackendGroup{}, unsupported("HTTP filters require an implemented Octavia action mapping", ScopeRule)
 	}
-	for _, backend := range rule.Backends {
+	var selected *BackendGroup
+	for i := range rule.Backends {
+		backend := &rule.Backends[i]
+		if backend.Weight == 0 {
+			continue
+		}
+		if selected != nil || backend.Weight < 0 {
+			return BackendGroup{}, unsupported("forwarding requires exactly one backend with positive weight", ScopeRule)
+		}
 		if backend.Diagnostic != nil {
 			return BackendGroup{}, backend.Diagnostic
 		}
+		selected = backend
 	}
 	switch rule.Action.Type {
 	case ActionForward:
@@ -251,10 +260,10 @@ func forwardingBackend(rule Rule) (BackendGroup, error) {
 	default:
 		return BackendGroup{}, unsupported("HTTP rule has no implemented forwarding action", ScopeRule)
 	}
-	if len(rule.Backends) != 1 || rule.Backends[0].Weight <= 0 {
+	if selected == nil {
 		return BackendGroup{}, unsupported("forwarding requires one backend with positive weight", ScopeRule)
 	}
-	backend := rule.Backends[0]
+	backend := *selected
 	if backend.Authorization != BackendAuthorizationAllowed || backend.State != BackendResolved || backend.Port == nil {
 		return BackendGroup{}, unsupported("forwarding requires an authorized and resolved Service port", ScopeRule)
 	}

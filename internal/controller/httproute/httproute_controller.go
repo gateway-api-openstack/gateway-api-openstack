@@ -231,7 +231,7 @@ func (r *Reconciler) validateCachedRouteDecision(
 		}}
 		return decision, nil
 	}
-	if structurallySupportedRoute(route) {
+	if validateRouteStructure(route) == nil {
 		slot, err := r.evaluateRouteSlotWithReader(ctx, r.Client, route, parent.gateway)
 		if err != nil {
 			return cachedRouteDecision{}, err
@@ -296,16 +296,16 @@ func (r *Reconciler) reconcileSelectedRouteGraph(
 		if errors.Is(err, errHTTPRouteChanged) {
 			return ctrl.Result{}, err
 		}
-		return r.handleRouteProviderFailure(scope, parent.ref, true, err, "EnsureHTTPRoute")
+		return r.handleRouteProviderFailure(scope, parent.ref, graphResult.references, err, "EnsureHTTPRoute")
 	}
 	switch graphResult.bindingState {
 	case routeBindingPersisted:
 		return ctrl.Result{Requeue: true}, nil
 	case routeBindingStatusPending:
-		scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: pendingRouteStatus("HTTPRoute changes are being reconciled")}})
+		scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: pendingRouteStatus("HTTPRoute changes are being reconciled").withReferences(graphResult.references)}})
 		return ctrl.Result{Requeue: true}, nil
 	case routeBindingGatewayPending:
-		status := pendingRouteStatus("Controller-owned Octavia load balancer or listener is not ready")
+		status := pendingRouteStatus("Controller-owned Octavia load balancer or listener is not ready").withReferences(graphResult.references)
 		scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: status}})
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	case routeBindingReady:
@@ -315,11 +315,11 @@ func (r *Reconciler) reconcileSelectedRouteGraph(
 	}
 	if graphResult.outcome.State == cloud.OutcomeProgressing {
 		message := controller.ProviderProgressMessage(graphResult.outcome, "Octavia resources for the HTTPRoute are still progressing")
-		status := pendingRouteStatus(message)
+		status := pendingRouteStatus(message).withReferences(graphResult.references)
 		scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: status}})
 		return ctrl.Result{RequeueAfter: controller.ProviderProgressRequeueAfter(graphResult.outcome, httpRoute.UID)}, nil
 	}
-	scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: programmedRouteStatus()}})
+	scope.setStatuses([]parentStatusUpdate{{parent: parent.ref, status: programmedRouteStatus().withReferences(graphResult.references)}})
 	log.FromContext(ctx).V(1).Info("Programmed HTTPRoute", "gateway", client.ObjectKeyFromObject(parent.gateway))
 	return ctrl.Result{RequeueAfter: controller.OpenStackResyncAfter(r.Config.OpenStackResyncInterval, httpRoute.UID)}, nil
 }

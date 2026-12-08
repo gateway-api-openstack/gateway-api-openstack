@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -76,11 +77,11 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
 	for _, key := range keys {
-		allowed := false
-		for source := range references[key] {
+		var allowed, needsEndpoints bool
+		for source, hasWeight := range references[key] {
 			if model.BackendReferenceAllowed(source, key, input.ReferenceGrants) {
 				allowed = true
-				break
+				needsEndpoints = needsEndpoints || hasWeight
 			}
 		}
 		if !allowed {
@@ -95,7 +96,7 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 		}
 		// Keep deleting Services so callers can distinguish pending deletion from absence.
 		input.Services = append(input.Services, *service.DeepCopy())
-		if !service.DeletionTimestamp.IsZero() || service.Spec.Type == corev1.ServiceTypeLoadBalancer || service.Spec.Type == corev1.ServiceTypeExternalName {
+		if !needsEndpoints || !service.DeletionTimestamp.IsZero() || service.Spec.Type == corev1.ServiceTypeLoadBalancer || service.Spec.Type == corev1.ServiceTypeExternalName {
 			continue
 		}
 		var endpointSlices discoveryv1.EndpointSliceList
@@ -110,8 +111,10 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 	return input, nil
 }
 
-func backendServiceReferences(routes []gatewayv1.HTTPRoute) map[types.NamespacedName]map[string]struct{} {
-	references := map[types.NamespacedName]map[string]struct{}{}
+// backendServiceReferences records whether each source namespace sends traffic
+// to a Service. Only an authorized positive-weight reference needs endpoints.
+func backendServiceReferences(routes []gatewayv1.HTTPRoute) map[types.NamespacedName]map[string]bool {
+	references := map[types.NamespacedName]map[string]bool{}
 	for _, route := range routes {
 		for _, rule := range route.Spec.Rules {
 			for _, reference := range rule.BackendRefs {
@@ -120,9 +123,9 @@ func backendServiceReferences(routes []gatewayv1.HTTPRoute) map[types.Namespaced
 					continue
 				}
 				if references[key] == nil {
-					references[key] = map[string]struct{}{}
+					references[key] = map[string]bool{}
 				}
-				references[key][route.Namespace] = struct{}{}
+				references[key][route.Namespace] = references[key][route.Namespace] || ptr.Deref(reference.Weight, 1) > 0
 			}
 		}
 	}

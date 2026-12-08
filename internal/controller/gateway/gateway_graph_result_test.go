@@ -95,6 +95,6 @@ type fixedGatewayGraph struct {
 	err    error
 }
 
-func (w fixedGatewayGraph) ReconcileGraph(context.Context, graph.Request) (cloud.GatewayGraphResult, error) {
-	return w.result, w.err
+func (w fixedGatewayGraph) ReconcileGraph(context.Context, graph.Request) (graph.Result, error) {
+	return graph.Result{GatewayGraphResult: w.result}, w.err
 }

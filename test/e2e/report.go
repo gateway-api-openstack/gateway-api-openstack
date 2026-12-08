@@ -88,7 +88,7 @@ func configuredChecks(config e2eConfig) []string {
 		checks = append(checks, checkHTTPRouting)
 	}
 	if config.HTTPRedirect {
-		checks = append(checks, checkHTTPRedirect)
+		checks = append(checks, redirectName(config))
 	}
 	if config.EndpointBackends {
 		checks = append(checks, checkEndpointBackends)
@@ -120,6 +120,13 @@ func configuredChecks(config e2eConfig) []string {
 		checks = append(checks, checkSequentialClasses)
 	}
 	return append(checks, checkCleanup, checkCleanupAudit)
+}
+
+func redirectName(config e2eConfig) string {
+	if config.HTTPRedirectPrecedence {
+		return checkHTTPRedirect + " and rule precedence"
+	}
+	return checkHTTPRedirect
 }
 
 type checkResult struct {

@@ -37,6 +37,31 @@ import (
 	configv1alpha1 "github.com/gateway-api-openstack/gateway-api-openstack/api/v1alpha1"
 )
 
+func TestRoutingParentsReadyWithUnresolvedReference(t *testing.T) {
+	const controllerName = "example.test/gateway"
+	route := gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Generation: 2}}
+	parent := gatewayv1.RouteParentStatus{ControllerName: controllerName, Conditions: []metav1.Condition{
+		{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},
+		{Type: "ResolvedRefs", Status: metav1.ConditionFalse, Reason: "RefNotPermitted", ObservedGeneration: 2},
+		{Type: "example.test/Programmed", Status: metav1.ConditionTrue, Reason: "Programmed", ObservedGeneration: 2},
+	}}
+	route.Status.Parents = []gatewayv1.RouteParentStatus{parent, {ControllerName: "other.test/gateway"}}
+	check := func(reason gatewayv1.RouteConditionReason, want bool) {
+		t.Helper()
+		if got := routingParentsReady(&route, controllerName, 1, reason); got != want {
+			t.Fatalf("routingParentsReady with %s returned %t, want %t", reason, got, want)
+		}
+	}
+	check(gatewayv1.RouteReasonRefNotPermitted, true)
+	check(gatewayv1.RouteReasonBackendNotFound, false)
+	check(gatewayv1.RouteReasonResolvedRefs, false)
+	route.Status.Parents[0].Conditions[2].Status = metav1.ConditionFalse
+	check(gatewayv1.RouteReasonRefNotPermitted, false)
+	route.Status.Parents[0].Conditions[2].Status = metav1.ConditionTrue
+	route.Generation++
+	check(gatewayv1.RouteReasonRefNotPermitted, false)
+}
+
 func TestRoutingUpdatesRejectReplacedObjects(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := gatewayv1.Install(scheme); err != nil {

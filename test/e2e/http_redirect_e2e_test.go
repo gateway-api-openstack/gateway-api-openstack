@@ -34,8 +34,24 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/audit"
 )
 
-// verifyHTTPRedirect replaces the only forwarding rule, updates its redirect,
-// and restores forwarding on the same Gateway. It never follows the target.
+type redirectTarget struct {
+	hostname gatewayv1.PreciseHostname
+	code     int
+}
+
+func (t redirectTarget) filter() gatewayv1.HTTPRouteFilter {
+	return gatewayv1.HTTPRouteFilter{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{
+		Hostname: &t.hostname, StatusCode: &t.code,
+	}}
+}
+
+type redirectCheck struct {
+	fallback redirectTarget
+	specific *redirectTarget
+}
+
+// verifyHTTPRedirect updates redirects and restores forwarding on the same
+// Gateway. Only the precedence scenario temporarily adds a second policy.
 func (s *openStackSuite) verifyHTTPRedirect(ctx context.Context) error {
 	key := client.ObjectKey{Namespace: s.config.Namespace, Name: routeName}
 	var route gatewayv1.HTTPRoute
@@ -47,22 +63,26 @@ func (s *openStackSuite) verifyHTTPRedirect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, check := range []struct {
-		filter gatewayv1.HTTPRequestRedirectFilter
-		prefix string
-	}{
-		{
-			filter: gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname("redirect.example.test")), StatusCode: ptr.To(http.StatusMovedPermanently)},
-			prefix: "http://redirect.example.test",
-		},
-		{
-			filter: gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname("updated.example.test")), StatusCode: ptr.To(http.StatusFound)},
-			prefix: "http://updated.example.test",
-		},
-	} {
+	first := redirectTarget{hostname: "redirect.example.test", code: http.StatusMovedPermanently}
+	updated := redirectTarget{hostname: "updated.example.test", code: http.StatusFound}
+	checks := []redirectCheck{{fallback: first}}
+	if s.config.HTTPRedirectPrecedence {
+		checks = append(checks, redirectCheck{fallback: first, specific: &redirectTarget{hostname: "specific.example.test", code: http.StatusFound}})
+	}
+	checks = append(checks, redirectCheck{fallback: updated})
+	var singleRule audit.Report
+	for i, check := range checks {
 		spec := original.DeepCopy()
 		spec.Rules[0].BackendRefs = nil
-		spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &check.filter}}
+		spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{check.fallback.filter()}
+		if check.specific != nil {
+			spec.Rules = append(spec.Rules, gatewayv1.HTTPRouteRule{
+				Matches: []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
+					Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/specific"),
+				}}},
+				Filters: []gatewayv1.HTTPRouteFilter{check.specific.filter()},
+			})
+		}
 		if err := s.patchRoutingRoute(ctx, key, s.routeUID, *spec); err != nil {
 			return err
 		}
@@ -72,18 +92,23 @@ func (s *openStackSuite) verifyHTTPRedirect(ctx context.Context) error {
 		if err := s.waitForGateway(ctx, 1); err != nil {
 			return err
 		}
-		if err := s.verifyRedirectTraffic(ctx, *check.filter.StatusCode, check.prefix); err != nil {
+		if err := s.verifyRedirectTraffic(ctx, check); err != nil {
 			return err
 		}
 		after, err := s.readOwnershipAudit(ctx, false)
 		if err != nil {
 			return err
 		}
-		if err := requireRedirectOnlyGraph(after); err != nil {
+		if err := requireRedirectOnlyGraph(after, len(spec.Rules)); err != nil {
 			return err
 		}
 		if !reflect.DeepEqual(routingParentIDs(before), routingParentIDs(after)) {
 			return fmt.Errorf("redirect replaced or added Gateway infrastructure")
+		}
+		if i == 0 {
+			singleRule = after
+		} else if s.config.HTTPRedirectPrecedence && i == len(checks)-1 && ownershipAuditFingerprint(singleRule.Resources) != ownershipAuditFingerprint(after.Resources) {
+			return fmt.Errorf("redirect update replaced a surviving resource or left an obsolete rule")
 		}
 	}
 	if err := s.patchRoutingRoute(ctx, key, s.routeUID, *original); err != nil {
@@ -104,14 +129,22 @@ func (s *openStackSuite) verifyHTTPRedirect(ctx context.Context) error {
 	return s.verifyActiveOwnershipInventoryAudit(ctx)
 }
 
-func (s *openStackSuite) verifyRedirectTraffic(ctx context.Context, statusCode int, prefix string) error {
+func (s *openStackSuite) verifyRedirectTraffic(ctx context.Context, check redirectCheck) error {
+	paths := []string{"/", "/echo%20path/child?msg=a%2Fb&msg=c+d"}
+	if s.config.HTTPRedirectPrecedence {
+		paths = append(paths, "/specific")
+	}
 	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
 		address, err := s.gatewayAddress(ctx)
 		if err != nil {
 			return false, err
 		}
-		for _, path := range []string{"/", "/echo%20path/child?msg=a%2Fb&msg=c+d"} {
-			if !s.probeRedirect(ctx, address, path, statusCode, prefix+path) {
+		for _, path := range paths {
+			target := check.fallback
+			if path == "/specific" && check.specific != nil {
+				target = *check.specific
+			}
+			if !s.probeRedirect(ctx, address, path, target.code, "http://"+string(target.hostname)+path) {
 				return false, nil
 			}
 		}
@@ -149,7 +182,7 @@ func redirectLocationMatches(observed, expected string) bool {
 	return actual.String() == expected
 }
 
-func requireRedirectOnlyGraph(report audit.Report) error {
+func requireRedirectOnlyGraph(report audit.Report, expectedPolicies int) error {
 	var policies, predicates int
 	for _, resource := range report.Resources {
 		switch resource.Type {
@@ -161,8 +194,8 @@ func requireRedirectOnlyGraph(report audit.Report) error {
 			predicates++
 		}
 	}
-	if policies == 0 || predicates == 0 {
-		return fmt.Errorf("redirect ownership inventory has no policy or predicates")
+	if policies != expectedPolicies || predicates < expectedPolicies {
+		return fmt.Errorf("redirect inventory has %d policies and %d predicates, expected %d policies with predicates", policies, predicates, expectedPolicies)
 	}
 	return nil
 }

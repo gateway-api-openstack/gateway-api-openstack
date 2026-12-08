@@ -33,7 +33,7 @@ func TestStatusForRouteBuildError(t *testing.T) {
 		t.Fatalf("not-found status = %#v", status)
 	}
 	pending := statusForRouteBuildError(newRouteBuildError(routeErrorPending, "backend Service backend has no ready endpoints"))
-	if pending.accepted != metav1.ConditionTrue || pending.programmedReason != "Pending" {
+	if pending.accepted != metav1.ConditionTrue || pending.programmedReason != "Pending" || pending.resolved != metav1.ConditionUnknown {
 		t.Fatalf("pending status = %#v", pending)
 	}
 	untyped := statusForRouteBuildError(fmt.Errorf("backend Service backend has no ready endpoints"))

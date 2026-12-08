@@ -31,11 +31,12 @@ func TestHTTPScenariosPreserveExplicitEndpointProfile(t *testing.T) {
 	file.Backend.MemberMode = configv1alpha1.MemberModeEndpoint
 	file.OpenStack.Microversion = "2.9"
 	file.Scenarios.HTTPRouting, file.Scenarios.EndpointBackends, file.Scenarios.HTTPRedirect = true, true, true
+	file.Scenarios.HTTPRedirectPrecedence = true
 	runtime, err := Resolve(file, ResolveOptions{RepositoryRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.BackendMemberMode != configv1alpha1.MemberModeEndpoint || runtime.BackendExternalTrafficPolicy != "" || !runtime.HTTPRouting || !runtime.EndpointBackends || !runtime.HTTPRedirect {
+	if runtime.BackendMemberMode != configv1alpha1.MemberModeEndpoint || runtime.BackendExternalTrafficPolicy != "" || !runtime.HTTPRouting || !runtime.EndpointBackends || !runtime.HTTPRedirect || !runtime.HTTPRedirectPrecedence {
 		t.Fatalf("Endpoint profile lost: %#v", runtime)
 	}
 	for _, test := range []struct {
@@ -47,6 +48,7 @@ func TestHTTPScenariosPreserveExplicitEndpointProfile(t *testing.T) {
 		{"worker security", func(c *Runtime) { c.Project.BackendSecurityGroupIDs = []string{"worker-sg"} }},
 		{"unpinned cluster", func(c *Runtime) { c.ExpectedAPIServer, c.ExpectedClusterUID = "", "" }},
 		{"unknown mode", func(c *Runtime) { c.BackendMemberMode = "Unknown" }},
+		{"redirect precedence without redirect lifecycle", func(c *Runtime) { c.HTTPRedirect = false }},
 		{"NodePort-only endpoint check", func(c *Runtime) {
 			c.BackendMemberMode = configv1alpha1.MemberModeNodePort
 			c.BackendExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster

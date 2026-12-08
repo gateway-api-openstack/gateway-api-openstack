@@ -123,7 +123,7 @@ func (r *Reconciler) evaluateRouteSlotWithReader(
 	if err != nil {
 		return routeSlotDecision{}, err
 	}
-	backend := route.Spec.Rules[0].BackendRefs[0]
+	backend := forwardingReference(route.Spec.Rules[0])
 	namespace := route.Namespace
 	if backend.Namespace != nil {
 		namespace = string(*backend.Namespace)
@@ -181,13 +181,19 @@ func parentTargetsGateway(ref gatewayv1.ParentReference, namespace string, gatew
 	return namespace == gateway.Namespace && string(ref.Name) == gateway.Name
 }
 
-// Keep the activated profile within the available error-response contract.
-// The pure compiler and provider can model several rules, but an invalid more
-// specific rule must not fall through to another until Octavia can retain its
-// required HTTP 500 response at the original priority.
+// Redirect-only rules use the same Octavia action and have no backend that
+// could be revoked. With multiple rules, a forwarding backend that becomes
+// invalid would need a 500 response in its original position.
 func validateRuntimeRouteProfile(route *gatewayv1.HTTPRoute) error {
-	if len(route.Spec.Rules) != 1 {
-		return newRouteBuildError(routeErrorUnsupported, "exactly one HTTPRoute rule is supported until HTTP error and action-ordering support is available")
+	if len(route.Spec.Rules) == 0 {
+		return newRouteBuildError(routeErrorUnsupported, "at least one HTTPRoute rule is required")
+	}
+	if len(route.Spec.Rules) > 1 {
+		for _, rule := range route.Spec.Rules {
+			if !isRedirectRule(rule) {
+				return newRouteBuildError(routeErrorUnsupported, "multiple HTTPRoute rules require fixed-hostname redirects on every rule")
+			}
+		}
 	}
 	return nil
 }

@@ -86,6 +86,6 @@ func TestHTTPRouteRequiresItsComponentOutcome(t *testing.T) {
 
 type fixedRouteGraph struct{ result cloud.GatewayGraphResult }
 
-func (w fixedRouteGraph) ReconcileGraph(context.Context, graph.Request) (cloud.GatewayGraphResult, error) {
-	return w.result, nil
+func (w fixedRouteGraph) ReconcileGraph(context.Context, graph.Request) (graph.Result, error) {
+	return graph.Result{GatewayGraphResult: w.result}, nil
 }

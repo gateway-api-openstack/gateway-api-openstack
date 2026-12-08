@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
@@ -48,9 +49,16 @@ type Request struct {
 	Route    *gatewayv1.HTTPRoute
 }
 
+// Result pairs the cloud outcome with the requested HTTPRoute's reference
+// condition. References are available only after the input fences succeed.
+type Result struct {
+	cloud.GatewayGraphResult
+	RouteReferences *metav1.Condition
+}
+
 // Reconciler is the sole Kubernetes-facing graph mutation boundary.
 type Reconciler interface {
-	ReconcileGraph(context.Context, Request) (cloud.GatewayGraphResult, error)
+	ReconcileGraph(context.Context, Request) (Result, error)
 }
 
 // GatewayInput contains one request-local observation and its mutation fence.
@@ -62,8 +70,9 @@ type GatewayInput struct {
 
 // RouteInputs contains the complete route set and its mutation fence.
 type RouteInputs struct {
-	Nodes    []cloud.RouteGraphNode
-	Validate func(context.Context) error
+	RouteReferences *metav1.Condition
+	Nodes           []cloud.RouteGraphNode
+	Validate        func(context.Context) error
 }
 
 // GatewaySource observes and validates the Gateway portion of a graph.
@@ -87,37 +96,37 @@ type Writer struct {
 }
 
 // ReconcileGraph rebuilds the graph under its UID lock on every call.
-func (w *Writer) ReconcileGraph(ctx context.Context, request Request) (cloud.GatewayGraphResult, error) {
+func (w *Writer) ReconcileGraph(ctx context.Context, request Request) (Result, error) {
 	if w == nil || w.Gateway == nil || w.Routes == nil || w.Provider == nil {
-		return cloud.GatewayGraphResult{}, errors.New("gateway graph writer dependencies are required")
+		return Result{}, errors.New("gateway graph writer dependencies are required")
 	}
 	if err := cloud.ValidateGatewayIdentity(request.Identity); err != nil {
-		return cloud.GatewayGraphResult{}, err
+		return Result{}, err
 	}
 	started := time.Now()
 	release, err := Acquire(ctx, w.Coordinator, request.Identity.GatewayUID)
 	w.observeStage(StageLockWait, started, err)
 	if err != nil {
-		return cloud.GatewayGraphResult{}, fmt.Errorf("acquire Gateway graph: %w", err)
+		return Result{}, fmt.Errorf("acquire Gateway graph: %w", err)
 	}
 	defer release()
 	started = time.Now()
 	gateway, err := w.Gateway.ObserveGatewayGraph(ctx, request)
 	w.observeStage(StageGatewayInput, started, err)
 	if err != nil {
-		return cloud.GatewayGraphResult{}, err
+		return Result{}, err
 	}
 	started = time.Now()
 	routes, err := w.Routes.ObserveRouteGraph(ctx, request, gateway.Object)
 	w.observeStage(StageRouteInput, started, err)
 	if err != nil {
-		return cloud.GatewayGraphResult{}, err
+		return Result{}, err
 	}
 	started = time.Now()
 	err = validateInputs(ctx, gateway, routes)
 	w.observeStage(StageValidation, started, err)
 	if err != nil {
-		return cloud.GatewayGraphResult{}, err
+		return Result{}, err
 	}
 	identity := request.Identity
 	identity.RouteNamespace, identity.RouteName, identity.RouteUID = "", "", ""
@@ -129,7 +138,7 @@ func (w *Writer) ReconcileGraph(ctx context.Context, request Request) (cloud.Gat
 		}
 	}
 	w.observeStage(StageProvider, started, err)
-	return result, err
+	return Result{GatewayGraphResult: result, RouteReferences: routes.RouteReferences}, err
 }
 
 func validateInputs(ctx context.Context, gateway GatewayInput, routes RouteInputs) error {

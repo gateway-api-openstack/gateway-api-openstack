@@ -245,7 +245,7 @@ func (s *openStackSuite) checkRunners() map[string]func(context.Context) error {
 		checkActiveAudit:        s.verifyActiveOwnershipInventoryAudit,
 		checkTraffic:            s.verifyExternalTraffic,
 		checkHTTPRouting:        s.verifyHTTPRouting,
-		checkHTTPRedirect:       s.verifyHTTPRedirect,
+		redirectName(s.config):  s.verifyHTTPRedirect,
 		checkEndpointBackends:   s.verifyEndpointBackends,
 		checkReferencedSecurity: s.verifyReferencedSecurity,
 		checkFloatingIPRecovery: s.verifyFloatingIPRecovery,
@@ -527,6 +527,7 @@ func TestEveryConfiguredCheckHasRunner(t *testing.T) {
 	config.FloatingIPRecovery, config.FloatingIPDeletion = true, true
 	config.HTTPRouting, config.EndpointBackends = true, true
 	config.HTTPRedirect = true
+	config.HTTPRedirectPrecedence = true
 	config.Project.FrontendSecurityGroupIDs = []string{"test-group"}
 	suite := &openStackSuite{config: config}
 	runners := suite.checkRunners()

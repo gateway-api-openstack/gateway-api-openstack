@@ -107,13 +107,17 @@ func ExpandHTTPMatch(match RouteMatchSpec) ([]HTTPMatchVariant, error) {
 	for _, variant := range variants {
 		predicates := HTTPMatchPredicates(match, variant)
 		if len(predicates) > amphoraPolicyPredicateLimit {
-			return nil, errors.New("match exceeds the Octavia policy rule limit")
+			return nil, fmt.Errorf("match requires %d Octavia L7 rules, limit is %d", len(predicates), amphoraPolicyPredicateLimit)
 		}
 		for _, predicate := range predicates {
-			if len(predicate.Value) == 0 || utf8.RuneCountInString(predicate.Value) > amphoraL7ValueLimit ||
-				utf8.RuneCountInString(predicate.HeaderName) > amphoraL7ValueLimit ||
-				strings.ContainsAny(predicate.Value, "\r\n\x00") || strings.ContainsAny(predicate.HeaderName, "\r\n\x00") {
-				return nil, errors.New("match exceeds the Octavia L7 key or value representation")
+			if n := utf8.RuneCountInString(predicate.HeaderName); n > amphoraL7ValueLimit {
+				return nil, fmt.Errorf("translated L7 header name has %d characters, Octavia limit is %d", n, amphoraL7ValueLimit)
+			}
+			if n := utf8.RuneCountInString(predicate.Value); n > amphoraL7ValueLimit {
+				return nil, fmt.Errorf("translated L7 %s value has %d characters, Octavia limit is %d", predicate.Type, n, amphoraL7ValueLimit)
+			}
+			if predicate.Value == "" || strings.ContainsAny(predicate.Value, "\r\n\x00") || strings.ContainsAny(predicate.HeaderName, "\r\n\x00") {
+				return nil, fmt.Errorf("translated L7 %s match contains an empty value or a prohibited character", predicate.Type)
 			}
 		}
 	}

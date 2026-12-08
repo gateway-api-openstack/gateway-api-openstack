@@ -104,6 +104,23 @@ func l7LimitHostname(lastLabelLength int) string {
 	return strings.Join([]string{strings.Repeat("a", 63), strings.Repeat("b", 63), strings.Repeat("c", 63), strings.Repeat("d", lastLabelLength)}, ".")
 }
 
+func TestL7LimitDiagnosticDescribesTranslatedField(t *testing.T) {
+	for _, tc := range []struct {
+		header HeaderMatch
+		want   string
+	}{
+		{HeaderMatch{Name: strings.Repeat("a", 256), Value: "private"}, "header name has 256 characters"},
+		{HeaderMatch{Name: "x-private", Value: strings.Repeat("a", 256)}, "translated L7 HEADER value has 256 characters"},
+	} {
+		match := RouteMatchSpec{Listener: ListenerKey{Protocol: HTTPProtocol, Port: 80}, PathType: PathMatchExact, PathValue: "/", Headers: []HeaderMatch{tc.header}}
+		_, err := ExpandHTTPMatch(match)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "limit is 255") ||
+			strings.Contains(err.Error(), tc.header.Name) || strings.Contains(err.Error(), tc.header.Value) {
+			t.Fatalf("unexpected or unredacted L7 diagnostic: %v", err)
+		}
+	}
+}
+
 func TestHTTPMatchPredicateCount(t *testing.T) {
 	for _, test := range []struct {
 		name      string
