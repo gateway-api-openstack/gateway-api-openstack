@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/apierrors"
@@ -121,7 +123,8 @@ func NewServiceClients(ctx context.Context, cfg ClientConfig) (clients ServiceCl
 	// the first request. Scoped token authentication and renewable credential
 	// forms retain automatic reauthentication.
 	authOptions.AllowReauth = allowReauthentication(authOptions)
-	httpClient := newRateLimitedHTTPClient(tlsConfig, cfg.APIQPS, cfg.APIBurst)
+	transport := newRateLimitedTransport(tlsConfig, cfg.APIQPS, cfg.APIBurst)
+	httpClient := http.Client{Transport: transport}
 	provider, err := openstackconfig.NewProviderClient(ctx, authOptions, openstackconfig.WithHTTPClient(httpClient))
 	if err != nil {
 		return ServiceClients{}, fmt.Errorf("authenticate to OpenStack: %w", err)
@@ -141,9 +144,7 @@ func NewServiceClients(ctx context.Context, cfg ClientConfig) (clients ServiceCl
 	if err != nil {
 		return ServiceClients{}, fmt.Errorf("create Neutron client: %w", err)
 	}
-	if cfg.RequestObserver != nil {
-		installRequestObserver(provider, loadBalancerClient, networkClient, cfg.RequestObserver)
-	}
+	transport.configureServices(provider, loadBalancerClient, networkClient, cfg.RequestObserver)
 
 	return ServiceClients{
 		LoadBalancer: loadBalancerClient,
@@ -163,32 +164,85 @@ func (c ServiceClients) NewKeyManagerClient() (*gophercloud.ServiceClient, error
 	return gopheropenstack.NewKeyManagerV1(c.Network.ProviderClient, c.endpointOpts)
 }
 
-func newRateLimitedHTTPClient(tlsConfig *tls.Config, qps float64, burst int) http.Client {
+func newRateLimitedTransport(tlsConfig *tls.Config, qps float64, burst int) *rateLimitedRoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if tlsConfig != nil {
 		transport.TLSClientConfig = tlsConfig.Clone()
 	}
-	return http.Client{Transport: &rateLimitedRoundTripper{
+	return &rateLimitedRoundTripper{
 		next:    transport,
 		limiter: rate.NewLimiter(rate.Limit(qps), burst),
-	}}
+	}
 }
 
 type rateLimitedRoundTripper struct {
-	next    http.RoundTripper
-	limiter *rate.Limiter
+	next       http.RoundTripper
+	limiter    *rate.Limiter
+	classifier requestServiceClassifier
+	observer   RequestObserver
+
+	// Each discovered service can extend its own deadline. Unknown endpoints
+	// never add entries or share a rate limit with a known service.
+	mu         sync.Mutex
+	retryAfter map[RequestService]time.Time
 }
 
 func (t *rateLimitedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	service := t.classifier.classify(request)
+	if err := t.admit(request, service); err != nil {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		return nil, err
+	}
+	response, err := t.send(request, service)
+	if err == nil && response != nil && response.StatusCode == http.StatusTooManyRequests && service != RequestServiceUnknown {
+		t.recordRetryAfter(service, apierrors.RetryAfter(response.Header, time.Now()))
+	}
+	return response, err
+}
+
+func (t *rateLimitedRoundTripper) recordRetryAfter(service RequestService, until time.Time) {
+	if until.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.retryAfter == nil {
+		t.retryAfter = make(map[RequestService]time.Time)
+	}
+	if until.After(t.retryAfter[service]) {
+		t.retryAfter[service] = until
+	}
+}
+
+func (t *rateLimitedRoundTripper) admit(request *http.Request, service RequestService) error {
+	if err := request.Context().Err(); err != nil {
+		return err
+	}
+	if err := t.checkRetryAfter(service); err != nil {
+		return err
+	}
 	if err := t.limiter.Wait(request.Context()); err != nil {
 		if contextErr := request.Context().Err(); contextErr != nil {
 			err = contextErr
 		} else if _, hasDeadline := request.Context().Deadline(); hasDeadline {
 			err = context.DeadlineExceeded
 		}
-		return nil, fmt.Errorf("wait for OpenStack API request capacity: %w", err)
+		return fmt.Errorf("wait for OpenStack API request capacity: %w", err)
 	}
-	return t.next.RoundTrip(request)
+	// A concurrent request can receive a 429 while this one waits for a token.
+	return t.checkRetryAfter(service)
+}
+
+func (t *rateLimitedRoundTripper) checkRetryAfter(service RequestService) error {
+	t.mu.Lock()
+	until := t.retryAfter[service]
+	t.mu.Unlock()
+	if time.Until(until) > 0 {
+		return cloud.NewRateLimitError(until, nil)
+	}
+	return nil
 }
 
 func authenticatedProjectID(provider *gophercloud.ProviderClient, authOptions gophercloud.AuthOptions) (string, error) {

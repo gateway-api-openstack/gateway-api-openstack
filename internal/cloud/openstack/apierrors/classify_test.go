@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gophercloud/gophercloud/v2"
@@ -201,14 +203,45 @@ func TestClassifyOpenStackErrorPreservesExistingCategory(t *testing.T) {
 	}
 }
 
+func TestClassifyRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		date := now.Add(8 * time.Second).UTC().Format(http.TimeFormat)
+		for _, tc := range []struct {
+			name   string
+			values []string
+			want   time.Duration
+		}{
+			{name: "seconds", values: []string{" 2 "}, want: 2 * time.Second},
+			{name: "date", values: []string{date}, want: 8 * time.Second},
+			{name: "past date", values: []string{now.Add(-time.Second).UTC().Format(http.TimeFormat)}},
+			{name: "missing"},
+			{name: "zero", values: []string{"0"}},
+			{name: "negative", values: []string{"-9"}},
+			{name: "positive sign", values: []string{"+9"}},
+			{name: "fraction", values: []string{"0.5"}},
+			{name: "malformed", values: []string{"later"}},
+			{name: "multiple values", values: []string{"2", "8"}},
+			{name: "duration overflow", values: []string{"9223372037"}, want: time.Duration(1<<63 - 1)},
+			{name: "integer overflow", values: []string{"18446744073709551616"}, want: time.Duration(1<<63 - 1)},
+		} {
+			raw := &gophercloud.ErrUnexpectedResponseCode{Actual: http.StatusTooManyRequests, ResponseHeader: http.Header{"Retry-After": tc.values}}
+			err := Classify(fmt.Errorf("create load balancer: %w", raw))
+			if !errors.Is(err, cloud.ErrRateLimited) || !errors.Is(err, raw) || cloud.RateLimitRetryAfter(err) != tc.want {
+				t.Errorf("%s: classified error = %v, delay = %s, want %s", tc.name, err, cloud.RateLimitRetryAfter(err), tc.want)
+			}
+		}
+	})
+}
+
 func TestClassifyOctaviaMutationConflict(t *testing.T) {
 	response := responseError(http.StatusConflict, []byte(`{"faultstring":"Load balancer is immutable"}`))
 	got := ClassifyOctaviaMutation(response)
 	if !errors.Is(got, cloud.ErrRetryableService) {
 		t.Fatalf("classifyOctaviaMutationError() = %v, want retryable service category", got)
 	}
-	status, _, ok := openStackResponse(got)
-	if !ok || status != http.StatusConflict {
+	gotResponse, ok := openStackResponse(got)
+	if !ok || gotResponse.Actual != http.StatusConflict {
 		t.Fatalf("classifyOctaviaMutationError() did not retain 409 response: %v", got)
 	}
 }

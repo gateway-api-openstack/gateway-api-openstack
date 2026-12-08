@@ -104,7 +104,8 @@ func TestRequestServiceClassifierRejectsAmbiguousLongestMatch(t *testing.T) {
 func TestRequestObservingRoundTripperBoundsObservation(t *testing.T) {
 	observer := &recordingRequestObserver{}
 	response := &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{}, Body: http.NoBody}
-	transport := &requestObservingRoundTripper{
+	transport := &rateLimitedRoundTripper{
+		limiter: rate.NewLimiter(rate.Inf, 1),
 		next: testRoundTripper(func(*http.Request) (*http.Response, error) {
 			if starts := observer.startSnapshot(); len(starts) != 1 {
 				t.Fatalf("start observations before RoundTrip = %d, want 1", len(starts))
@@ -155,7 +156,8 @@ func TestRequestObservingRoundTripperBoundsObservation(t *testing.T) {
 
 func TestRequestObservingRoundTripperCountsUnclassifiedModifyingRequest(t *testing.T) {
 	observer := &recordingRequestObserver{}
-	transport := &requestObservingRoundTripper{
+	transport := &rateLimitedRoundTripper{
+		limiter: rate.NewLimiter(rate.Inf, 1),
 		next: testRoundTripper(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
 		}),
@@ -194,7 +196,8 @@ func TestRequestObservingRoundTripperClassifiesNilAndErrorResponses(t *testing.T
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			observer := &recordingRequestObserver{}
-			transport := &requestObservingRoundTripper{
+			transport := &rateLimitedRoundTripper{
+				limiter: rate.NewLimiter(rate.Inf, 1),
 				next: testRoundTripper(func(*http.Request) (*http.Response, error) {
 					return nil, test.err
 				}),
@@ -273,17 +276,7 @@ func TestInstallRequestObserverKeepsRateLimiterOutsideObservation(t *testing.T) 
 	}
 	observer := &recordingRequestObserver{}
 
-	installRequestObserver(provider, loadBalancerClient, networkClient, observer)
-	if provider.HTTPClient.Transport != limited {
-		t.Fatalf("provider transport = %T, want original rate limiter", provider.HTTPClient.Transport)
-	}
-	observing, ok := limited.next.(*requestObservingRoundTripper)
-	if !ok {
-		t.Fatalf("rate limiter wrapped transport = %T, want requestObservingRoundTripper", limited.next)
-	}
-	if _, ok := observing.next.(testRoundTripper); !ok {
-		t.Fatalf("observer wrapped transport = %T, want testRoundTripper", observing.next)
-	}
+	limited.configureServices(provider, loadBalancerClient, networkClient, observer)
 
 	first, err := http.NewRequest(http.MethodDelete, "https://api.openstack.test/load-balancer/v2.0/lbaas/loadbalancers/id", nil)
 	if err != nil {

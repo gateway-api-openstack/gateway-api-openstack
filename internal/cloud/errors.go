@@ -19,6 +19,7 @@ package cloud
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrorCategory identifies the controller behavior appropriate for a provider
@@ -88,6 +89,7 @@ var (
 type ProviderError struct {
 	category ErrorCategory
 	err      error
+	retryAt  time.Time
 }
 
 // Error returns a stable category message and the underlying cause, if any.
@@ -122,6 +124,21 @@ func (e *ProviderError) Category() ErrorCategory {
 // errors.As.
 func NewProviderError(category ErrorCategory, err error) *ProviderError {
 	return &ProviderError{category: category, err: err}
+}
+
+// NewRateLimitError records when a service permits another request.
+func NewRateLimitError(retryAt time.Time, cause error) *ProviderError {
+	return &ProviderError{category: ErrorCategoryRateLimit, retryAt: retryAt, err: cause}
+}
+
+// RateLimitRetryAfter returns the remaining delay from a provider's rate limit,
+// or zero if no future retry time is known.
+func RateLimitRetryAfter(err error) time.Duration {
+	var providerErr *ProviderError
+	if errors.As(err, &providerErr) && providerErr.category == ErrorCategoryRateLimit {
+		return max(0, time.Until(providerErr.retryAt))
+	}
+	return 0
 }
 
 // ErrorCategoryOf returns the first classified provider error in err's unwrap

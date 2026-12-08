@@ -24,6 +24,7 @@ import (
 	"math"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
@@ -87,11 +88,7 @@ func TestClientConfigValidatesRequestLimits(t *testing.T) {
 
 func TestRateLimitedHTTPClientPreservesTLSConfig(t *testing.T) {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: "identity.example.test"}
-	client := newRateLimitedHTTPClient(tlsConfig, DefaultAPIQPS, DefaultAPIBurst)
-	limited, ok := client.Transport.(*rateLimitedRoundTripper)
-	if !ok {
-		t.Fatalf("HTTP transport = %T, want rateLimitedRoundTripper", client.Transport)
-	}
+	limited := newRateLimitedTransport(tlsConfig, DefaultAPIQPS, DefaultAPIBurst)
 	transport, ok := limited.next.(*http.Transport)
 	if !ok {
 		t.Fatalf("wrapped transport = %T, want http.Transport", limited.next)
@@ -136,6 +133,107 @@ func TestRateLimitedRoundTripperHonorsRequestDeadline(t *testing.T) {
 }
 
 type testRoundTripper func(*http.Request) (*http.Response, error)
+
+func TestServiceRetryAfterAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const base = "https://api.openstack.test"
+		var wire []string
+		var observer recordingRequestObserver
+		transport := newRateLimitedTransport(nil, float64(rate.Inf), 1)
+		transport.configureServices(&gophercloud.ProviderClient{IdentityEndpoint: base + "/identity"},
+			&gophercloud.ServiceClient{Endpoint: base + "/lb"}, &gophercloud.ServiceClient{Endpoint: base + "/network"}, &observer)
+		transport.next = testRoundTripper(func(req *http.Request) (*http.Response, error) {
+			wire = append(wire, req.URL.Path)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}
+			switch req.URL.Path {
+			case "/lb/first":
+				resp.StatusCode = http.StatusTooManyRequests
+				resp.Header.Set("Retry-After", "8")
+			case "/lb/unavailable":
+				resp.StatusCode = http.StatusServiceUnavailable
+				resp.Header.Set("Retry-After", "60")
+			}
+			return resp, nil
+		})
+		send := func(path string) (*http.Response, error) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return transport.RoundTrip(req)
+		}
+		if r, err := send("/lb/first"); err != nil || r.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("original 429 response = %v, %v", r, err)
+		}
+		// A shorter hint from an already in-flight response cannot release the service.
+		transport.recordRetryAfter(RequestServiceOctavia, time.Now().Add(time.Second))
+		for _, path := range []string{"/identity/tokens", "/network/ports", "/other"} {
+			if r, err := send(path); err != nil || r.StatusCode != http.StatusOK {
+				t.Fatalf("unrelated request %s = %v, %v", path, r, err)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		canceled, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/lb/canceled", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transport.RoundTrip(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled request during cooldown = %v", err)
+		}
+		time.Sleep(7 * time.Second)
+		if _, err := send("/lb/other-gateway"); !errors.Is(err, cloud.ErrRateLimited) || cloud.RateLimitRetryAfter(err) != time.Second {
+			t.Fatalf("early request error = %v, delay = %v", err, cloud.RateLimitRetryAfter(err))
+		}
+		time.Sleep(time.Second)
+		if r, err := send("/lb/unavailable"); err != nil || r.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("request at expiry = %v, %v", r, err)
+		}
+		if r, err := send("/lb/other-gateway"); err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("request immediately after 503 = %v, %v", r, err)
+		}
+		if len(wire) != 6 || len(observer.startSnapshot()) != len(wire) || len(observer.snapshot()) != len(wire) {
+			t.Fatalf("observations or requests include a locally deferred operation: wire %v", wire)
+		}
+	})
+}
+
+func TestRateLimitWhileRequestWaitsForCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const endpoint = "https://octavia.test/"
+		transport := newRateLimitedTransport(nil, 1, 1)
+		transport.classifier = newRequestServiceClassifier(serviceEndpoint{service: RequestServiceOctavia, rawURL: endpoint})
+		reply := make(chan struct{})
+		var wire int
+		transport.next = testRoundTripper(func(*http.Request) (*http.Response, error) {
+			wire++
+			<-reply
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"5"}}, Body: http.NoBody}, nil
+		})
+		send := func() <-chan error {
+			done := make(chan error, 1)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				_, err := transport.RoundTrip(req)
+				done <- err
+			}()
+			synctest.Wait()
+			return done
+		}
+		first := send()
+		second := send()
+		close(reply)
+		if err := <-first; err != nil {
+			t.Fatalf("first response: %v", err)
+		}
+		if err := <-second; !errors.Is(err, cloud.ErrRateLimited) || wire != 1 {
+			t.Fatalf("queued request = %v, wire count = %d", err, wire)
+		}
+	})
+}
 
 func (roundTrip testRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	return roundTrip(request)

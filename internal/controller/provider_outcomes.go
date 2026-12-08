@@ -164,7 +164,8 @@ func ProviderFailurePolicyFor(err error) (ProviderFailurePolicy, bool) {
 		policy.ConditionStatus = metav1.ConditionUnknown
 		policy.Reason = ProviderReasonRateLimited
 		policy.Message = "OpenStack rate limited the requested operation"
-		policy.ReturnError = true
+		policy.RequeueAfter = cloud.RateLimitRetryAfter(err)
+		policy.ReturnError = policy.RequeueAfter == 0
 	case cloud.ErrorCategoryTimeout:
 		policy.ConditionStatus = metav1.ConditionUnknown
 		policy.Reason = ProviderReasonRequestTimedOut
@@ -272,6 +273,10 @@ func providerFailureResultForOperation(
 	}
 	if requeueAfter == 0 {
 		return ctrl.Result{}, nil
+	}
+	if policy.Category == cloud.ErrorCategoryRateLimit {
+		// The service supplied a minimum delay. Jitter could shorten it.
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 	return ctrl.Result{RequeueAfter: stableJitter(requeueAfter, fmt.Sprintf("%s/%s", key, policy.Category))}, nil
 }
