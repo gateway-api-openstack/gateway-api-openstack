@@ -23,7 +23,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -60,7 +59,7 @@ func (r *Reconciler) collectListenerInputs(ctx context.Context, gateway *gateway
 	}
 
 	grants := make(map[string][]gatewayv1.ReferenceGrant)
-	observed := make(map[types.NamespacedName]struct{})
+	input.Certificates = make(map[string]*model.CertificateObservation)
 	for _, reference := range references {
 		key, supported := model.CertificateSecretReference(gateway.Namespace, reference)
 		if !supported || key.Namespace == "" || key.Name == "" {
@@ -79,18 +78,18 @@ func (r *Reconciler) collectListenerInputs(ctx context.Context, gateway *gateway
 				continue
 			}
 		}
-		if _, found := observed[key]; found {
+		if _, found := input.Certificates[key.String()]; found {
 			continue
 		}
-		observed[key] = struct{}{}
 		var secret corev1.Secret
 		if err := r.APIReader.Get(ctx, key, &secret); err != nil {
 			if apierrors.IsNotFound(err) {
+				input.Certificates[key.String()] = nil
 				continue
 			}
 			return model.Input{}, fmt.Errorf("get certificate Secret: %w", err)
 		}
-		input.Secrets = append(input.Secrets, secret)
+		input.Certificates[key.String()] = model.ObserveCertificate(&secret)
 	}
 	return input, nil
 }

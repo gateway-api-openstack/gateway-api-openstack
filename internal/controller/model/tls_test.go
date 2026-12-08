@@ -20,10 +20,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"math/big"
 	"reflect"
 	"slices"
@@ -38,30 +40,61 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
+func observedCertificates(secrets ...corev1.Secret) map[string]*CertificateObservation {
+	observed := make(map[string]*CertificateObservation, len(secrets))
+	for i := range secrets {
+		secret := &secrets[i]
+		key := types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}
+		observed[key.String()] = ObserveCertificate(secret)
+	}
+	return observed
+}
+
 func TestResolveListenerTLSRetainsOnlyCertificateRevision(t *testing.T) {
 	secret := tlsTestSecret(t)
 	before := secret.DeepCopy()
 	listener := tlsTestListener()
-	resolved, diagnostic := resolveListenerTLS("apps", listener, []corev1.Secret{secret}, nil)
-	if diagnostic != nil || resolved == nil || resolved.Mode != gatewayv1.TLSModeTerminate || resolved.Certificate != source(&secret) {
-		t.Fatalf("TLS = %#v, diagnostic = %#v", resolved, diagnostic)
-	}
-	if !reflect.DeepEqual(secret, *before) {
-		t.Fatal("TLS validation changed the observed Secret")
-	}
 	gateway := logicalGateway()
 	gateway.Spec.Listeners = []gatewayv1.Listener{listener}
-	compiled := compileLogical(t, Input{Gateway: gateway, Secrets: []corev1.Secret{secret}})
-	assertNoCertificatePayload(t, compiled, []corev1.Secret{secret})
-	secret.ResourceVersion = "replacement"
-	rotated, diagnostic := resolveListenerTLS("apps", listener, []corev1.Secret{secret}, nil)
-	if diagnostic != nil || rotated.Certificate.ResourceVersion != "replacement" || resolved.Certificate == rotated.Certificate {
-		t.Fatalf("replacement revision = %#v, diagnostic = %#v", rotated, diagnostic)
+	revision := func(secret corev1.Secret) CertificateRevision {
+		t.Helper()
+		compiled := compileLogical(t, Input{Gateway: gateway, Certificates: observedCertificates(secret)})
+		resolved := compiled.Listeners[0].TLS
+		if resolved == nil || resolved.Mode != gatewayv1.TLSModeTerminate || resolved.Secret != (types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}) {
+			t.Fatalf("TLS listener has wrong Secret or mode: %#v", resolved)
+		}
+		assertNoCertificatePayload(t, compiled, []corev1.Secret{secret})
+		return resolved.Certificate
+	}
+	leaf, _ := pem.Decode(secret.Data[corev1.TLSCertKey])
+	want := CertificateRevision{SecretUID: secret.UID, ChainSHA256: sha256.Sum256(leaf.Bytes)}
+	if revision(secret) != want || !reflect.DeepEqual(secret, *before) {
+		t.Fatal("certificate revision or observed Secret changed unexpectedly")
+	}
+
+	secret.ResourceVersion = "metadata-update"
+	secret.Annotations = map[string]string{"example.com/test": "new value"}
+	secret.Data[corev1.TLSCertKey] = append([]byte("\n"), secret.Data[corev1.TLSCertKey]...)
+	if revision(secret) != want {
+		t.Fatal("metadata or PEM formatting changed the certificate revision")
+	}
+	secret.UID = "replacement"
+	if got := revision(secret); got.SecretUID == want.SecretUID || got.ChainSHA256 != want.ChainSHA256 {
+		t.Fatal("Secret replacement with identical certificates lost its new UID")
+	}
+	secret.UID = before.UID
+	second, third := tlsTestSecret(t), tlsTestSecret(t)
+	secret.Data[corev1.TLSCertKey] = slices.Concat(before.Data[corev1.TLSCertKey], second.Data[corev1.TLSCertKey], third.Data[corev1.TLSCertKey])
+	firstChain := revision(secret)
+	secret.Data[corev1.TLSCertKey] = slices.Concat(before.Data[corev1.TLSCertKey], third.Data[corev1.TLSCertKey], second.Data[corev1.TLSCertKey])
+	if firstChain == want || firstChain == revision(secret) {
+		t.Fatal("certificate revision lost the presence or order of intermediate certificates")
 	}
 }
 
 func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 	input := Input{Gateway: logicalGateway()}
+	var secrets []corev1.Secret
 	for _, listener := range []struct {
 		name      string
 		hostname  string
@@ -75,7 +108,7 @@ func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 		secret.Namespace = listener.namespace
 		secret.Name = listener.name
 		secret.UID = types.UID(listener.name + "-uid")
-		input.Secrets = append(input.Secrets, secret)
+		secrets = append(secrets, secret)
 		tlsListener := tlsTestListener()
 		tlsListener.Name = gatewayv1.SectionName(listener.name)
 		tlsListener.Hostname = nil
@@ -94,6 +127,7 @@ func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 			To:   []gatewayv1.ReferenceGrantTo{{Group: "", Kind: "Secret", Name: ptr.To(gatewayv1.ObjectName("exact"))}},
 		},
 	}}
+	input.Certificates = observedCertificates(secrets...)
 	before := compileLogical(t, input)
 	if len(before.Listeners) != 4 {
 		t.Fatalf("listeners = %d, want 4", len(before.Listeners))
@@ -102,14 +136,15 @@ func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 		if len(listener.Diagnostics) != 0 {
 			t.Fatalf("listener %s rejected overlapping hostnames: %#v", listener.Name, listener.Diagnostics)
 		}
-		for _, secret := range input.Secrets {
-			if string(listener.Name) == secret.Name && (listener.TLS == nil || listener.TLS.Certificate != source(&secret)) {
+		for _, observed := range input.Certificates {
+			if string(listener.Name) == observed.secret.Name && (listener.TLS == nil || listener.TLS.Secret != observed.secret || listener.TLS.Certificate != observed.revision) {
 				t.Fatalf("listener %s lost its certificate reference: %#v", listener.Name, listener.TLS)
 			}
 		}
 	}
 	rotated := tlsTestSecret(t, "shop.example.com", "*.example.com")
-	rotated.ObjectMeta = input.Secrets[0].ObjectMeta
+	rotated.ObjectMeta = secrets[0].ObjectMeta
+	exactKey := (types.NamespacedName{Namespace: rotated.Namespace, Name: rotated.Name}).String()
 	rotated.ResourceVersion = "rotated"
 	for _, test := range []struct {
 		name   string
@@ -117,20 +152,19 @@ func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 		reason gatewayv1.ListenerConditionReason
 	}{
 		{name: "rotation", change: func(input *Input) {
-			input.Secrets[0] = *rotated.DeepCopy()
+			input.Certificates[exactKey] = ObserveCertificate(&rotated)
 		}},
-		{name: "deletion", change: func(input *Input) { input.Secrets = input.Secrets[1:] }, reason: gatewayv1.ListenerReasonInvalidCertificateRef},
+		{name: "deletion", change: func(input *Input) { delete(input.Certificates, exactKey) }, reason: gatewayv1.ListenerReasonInvalidCertificateRef},
 		{name: "grant revocation", change: func(input *Input) { input.ReferenceGrants = nil }, reason: gatewayv1.ListenerReasonRefNotPermitted},
 		{name: "reordered inputs", change: func(input *Input) {
 			slices.Reverse(input.Gateway.Spec.Listeners)
-			slices.Reverse(input.Secrets)
+			reversed := slices.Clone(secrets)
+			slices.Reverse(reversed)
+			input.Certificates = observedCertificates(reversed...)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			current := Input{Gateway: input.Gateway.DeepCopy(), ReferenceGrants: slices.Clone(input.ReferenceGrants)}
-			for _, secret := range input.Secrets {
-				current.Secrets = append(current.Secrets, *secret.DeepCopy())
-			}
+			current := Input{Gateway: input.Gateway.DeepCopy(), ReferenceGrants: slices.Clone(input.ReferenceGrants), Certificates: maps.Clone(input.Certificates)}
 			test.change(&current)
 			compiled := compileLogical(t, current)
 			if len(compiled.Listeners) != len(before.Listeners) {
@@ -149,13 +183,14 @@ func TestCompileTLSKeepsCertificateReferencesIndependent(t *testing.T) {
 					}
 					continue
 				}
-				for _, secret := range current.Secrets {
-					if secret.Name == "exact" && (listener.TLS == nil || listener.TLS.Certificate != source(&secret) || len(listener.Diagnostics) != 0) {
-						t.Fatalf("certificate revision was not preserved: %#v", listener)
-					}
+				if listener.TLS == nil || listener.TLS.Certificate != current.Certificates[exactKey].revision || len(listener.Diagnostics) != 0 {
+					t.Fatalf("certificate revision was not preserved: %#v", listener)
+				}
+				if test.name == "rotation" && listener.TLS.Certificate == before.Listeners[i].TLS.Certificate {
+					t.Fatal("changing certificate material did not change the revision")
 				}
 			}
-			assertNoCertificatePayload(t, compiled, append(current.Secrets, input.Secrets...))
+			assertNoCertificatePayload(t, compiled, append(slices.Clone(secrets), rotated))
 			if !reflect.DeepEqual(compileLogical(t, input), before) {
 				t.Fatal("certificate change mutated an earlier compilation or its inputs")
 			}
@@ -172,7 +207,7 @@ func TestCompileTLSKeepsLogicalListenersAndIndependentErrors(t *testing.T) {
 	invalid.Hostname = ptr.To(gatewayv1.Hostname("another.example.com"))
 	invalid.TLS.CertificateRefs[0].Namespace = ptr.To(gatewayv1.Namespace("certificates"))
 	gateway.Spec.Listeners = append(gateway.Spec.Listeners, valid, invalid)
-	input := Input{Gateway: gateway, Secrets: []corev1.Secret{secret}}
+	input := Input{Gateway: gateway, Certificates: observedCertificates(secret)}
 	before := gateway.DeepCopy()
 	compiled := compileLogical(t, input)
 	if !reflect.DeepEqual(gateway, before) {
@@ -185,7 +220,7 @@ func TestCompileTLSKeepsLogicalListenersAndIndependentErrors(t *testing.T) {
 				t.Fatalf("HTTP listener inherited TLS errors: %#v", listener)
 			}
 		case "https":
-			if listener.TLS == nil || listener.TLS.Certificate != source(&secret) || listener.Hostname != "shop.example.com" || len(listener.Diagnostics) != 0 {
+			if listener.TLS == nil || listener.TLS.Certificate != ObserveCertificate(&secret).revision || listener.Hostname != "shop.example.com" || len(listener.Diagnostics) != 0 {
 				t.Fatalf("valid HTTPS listener = %#v", listener)
 			}
 		case "unauthorized":
@@ -195,9 +230,9 @@ func TestCompileTLSKeepsLogicalListenersAndIndependentErrors(t *testing.T) {
 		}
 	}
 	// Changing the observation cannot change an already compiled certificate.
-	input.Secrets[0].UID = "changed"
+	input.Certificates[(types.NamespacedName{Namespace: secret.Namespace, Name: secret.Name}).String()].revision.SecretUID = "changed"
 	input.Gateway.Spec.Listeners[1].TLS.CertificateRefs[0].Name = "changed"
-	if compiled.Listeners[1].TLS.Certificate.UID != "certificate-uid" || compiled.Listeners[1].TLS.Certificate.Name != "certificate" {
+	if compiled.Listeners[1].TLS.Certificate.SecretUID != "certificate-uid" || compiled.Listeners[1].TLS.Secret.Name != "certificate" {
 		t.Fatal("compiled TLS aliases its Kubernetes inputs")
 	}
 }
@@ -214,7 +249,7 @@ func TestCompileHTTPSListenerConflicts(t *testing.T) {
 				other.TLS = nil
 			}
 			gateway.Spec.Listeners = []gatewayv1.Listener{listener, other}
-			compiled := compileLogical(t, Input{Gateway: gateway, Secrets: []corev1.Secret{tlsTestSecret(t)}})
+			compiled := compileLogical(t, Input{Gateway: gateway, Certificates: observedCertificates(tlsTestSecret(t))})
 			reason := gatewayv1.ListenerReasonHostnameConflict
 			if protocol == gatewayv1.HTTPProtocolType {
 				reason = gatewayv1.ListenerReasonProtocolConflict
@@ -235,6 +270,7 @@ func TestResolveListenerTLSRejectsInvalidSecrets(t *testing.T) {
 		name   string
 		change func(*corev1.Secret)
 	}{
+		{name: "missing UID", change: func(secret *corev1.Secret) { secret.UID = "" }},
 		{name: "wrong type", change: func(secret *corev1.Secret) { secret.Type = corev1.SecretTypeOpaque }},
 		{name: "missing certificate", change: func(secret *corev1.Secret) { delete(secret.Data, corev1.TLSCertKey) }},
 		{name: "missing key", change: func(secret *corev1.Secret) { delete(secret.Data, corev1.TLSPrivateKeyKey) }},
@@ -253,7 +289,7 @@ func TestResolveListenerTLSRejectsInvalidSecrets(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			secret := valid.DeepCopy()
 			tt.change(secret)
-			resolved, diagnostic := resolveListenerTLS("apps", tlsTestListener(), []corev1.Secret{*secret}, nil)
+			resolved, diagnostic := resolveListenerTLS("apps", tlsTestListener(), observedCertificates(*secret), nil)
 			if resolved != nil || diagnostic == nil || diagnostic.Condition != string(gatewayv1.ListenerConditionResolvedRefs) || diagnostic.Reason != string(gatewayv1.ListenerReasonInvalidCertificateRef) {
 				t.Fatalf("TLS = %#v, diagnostic = %#v", resolved, diagnostic)
 			}
@@ -261,6 +297,16 @@ func TestResolveListenerTLSRejectsInvalidSecrets(t *testing.T) {
 				t.Fatalf("diagnostic exposed Secret content: %s", diagnostic.Message)
 			}
 		})
+	}
+}
+
+func TestResolveListenerTLSRejectsMismatchedObservation(t *testing.T) {
+	secret := tlsTestSecret(t)
+	secret.Namespace = "other"
+	certificates := map[string]*CertificateObservation{"apps/certificate": ObserveCertificate(&secret)}
+	resolved, diagnostic := resolveListenerTLS("apps", tlsTestListener(), certificates, nil)
+	if resolved != nil || diagnostic == nil || diagnostic.Reason != string(gatewayv1.ListenerReasonInvalidCertificateRef) {
+		t.Fatal("an observation for another Secret satisfied the reference")
 	}
 }
 
@@ -340,7 +386,7 @@ func TestResolveListenerTLSChecksPermissionBeforeSecretValidation(t *testing.T) 
 	listener := tlsTestListener()
 	listener.TLS.CertificateRefs[0].Namespace = ptr.To(gatewayv1.Namespace("certificates"))
 	secret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "certificates", Name: "certificate"}, Type: corev1.SecretTypeOpaque}
-	resolved, diagnostic := resolveListenerTLS("apps", listener, []corev1.Secret{secret}, nil)
+	resolved, diagnostic := resolveListenerTLS("apps", listener, observedCertificates(secret), nil)
 	if resolved != nil || diagnostic == nil || diagnostic.Reason != string(gatewayv1.ListenerReasonRefNotPermitted) {
 		t.Fatalf("unauthorized Secret was evaluated: TLS = %#v, diagnostic = %#v", resolved, diagnostic)
 	}
