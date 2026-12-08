@@ -140,6 +140,11 @@ func observedGatewayResult(desired desiredGatewayGraph, actual observedGatewayGr
 		return result
 	}
 	if desired.spec.Gateway.Disposition == cloud.GraphEnsure {
+		// Replacement listeners can serve before Octavia removes the old ones.
+		// Keep Gateway readiness pending until that cleanup finishes.
+		if len(obsoleteGatewayListeners(desired.spec.Gateway.Spec, actual.state)) != 0 {
+			return result
+		}
 		networkID := desired.spec.Gateway.Spec.ExternalNetworkID
 		if networkID == "" && actual.floatingIP != nil || networkID != "" && (actual.floatingIP == nil || actual.floatingIP.FloatingNetworkID != networkID || actual.floatingIP.PortID == "") {
 			return result

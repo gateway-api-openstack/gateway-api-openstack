@@ -86,6 +86,77 @@ func TestKeyedGraphPreservesUnchangedListenersAndRules(t *testing.T) {
 	}
 }
 
+func TestKeyedGraphPendingListenerReplacementKeepsGatewayProgressing(t *testing.T) {
+	identity := safetyTestIdentity(t)
+	spec := completeGraphSpec(identity)
+	spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
+	first := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}
+	old := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 8080}
+	replacement := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 8081}
+	spec.Gateway.Spec.Listeners = []cloud.ListenerSpec{{Key: first}, {Key: old}, {Key: replacement}}
+	spec.Routes[0].Spec.Rules[0].Matches = []cloud.RouteMatchSpec{
+		{Listener: first, PathType: cloud.PathMatchExact, PathValue: "/"},
+		{Listener: old, PathType: cloud.PathMatchExact, PathValue: "/"},
+		{Listener: replacement, PathType: cloud.PathMatchExact, PathValue: "/"},
+	}
+	server := newKeyedGraphServer(t, identity)
+	convergeKeyedGraph(t, server, spec)
+	before := server.ids()
+	oldID := server.findKey("listeners", old.String())
+	if oldID == "" {
+		t.Fatal("original listener is missing")
+	}
+
+	// The replacement is already serving, but the old listener and its policies
+	// have not been removed. Octavia can be pending between those mutations.
+	spec.Gateway.Spec.Listeners = []cloud.ListenerSpec{{Key: first}, {Key: replacement}}
+	spec.Routes[0].Spec.Rules[0].Matches = slices.Delete(spec.Routes[0].Spec.Rules[0].Matches, 1, 2)
+	server.items["loadbalancers"]["load-balancer-1"]["provisioning_status"] = "PENDING_UPDATE"
+	provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{})
+	mutations := server.mutations
+	result, err := provider.ReconcileGatewayGraph(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome.State != cloud.OutcomeProgressing || result.Gateway.Outcome.State != cloud.OutcomeProgressing || result.Routes[0].Result.Outcome.State != cloud.OutcomeProgressing {
+		t.Fatalf("pending replacement reported ready before removing the old listener: %#v", result)
+	}
+	if result.Gateway.State.ListenerID(old) != oldID || len(result.Gateway.State.Listeners) != 3 {
+		t.Fatalf("pending observation lost the old listener: %#v", result.Gateway.State)
+	}
+	if server.mutations != mutations {
+		t.Fatal("pending replacement mutated cloud resources")
+	}
+
+	server.items["loadbalancers"]["load-balancer-1"]["provisioning_status"] = "ACTIVE"
+	convergeKeyedGraph(t, server, spec)
+	after := server.ids()
+	wantListeners := slices.DeleteFunc(slices.Clone(before["listeners"]), func(id string) bool { return id == oldID })
+	if !slices.Equal(after["listeners"], wantListeners) {
+		t.Fatalf("listener replacement changed surviving IDs: before=%v after=%v", before["listeners"], after["listeners"])
+	}
+	for _, kind := range []string{"loadbalancers", "pools", "members", "healthmonitors"} {
+		if !slices.Equal(before[kind], after[kind]) {
+			t.Errorf("listener replacement changed %s IDs: before=%v after=%v", kind, before[kind], after[kind])
+		}
+	}
+
+	// Once obsolete listeners are absent, an unrelated pending Route update
+	// must not make the unchanged Gateway component unready.
+	server.items["loadbalancers"]["load-balancer-1"]["provisioning_status"] = "PENDING_UPDATE"
+	mutations = server.mutations
+	result, err = provider.ReconcileGatewayGraph(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome.State != cloud.OutcomeProgressing || result.Gateway.Outcome.State != cloud.OutcomeReady || result.Routes[0].Result.Outcome.State != cloud.OutcomeProgressing {
+		t.Fatalf("pending Route update changed the converged Gateway readiness: %#v", result)
+	}
+	if server.mutations != mutations {
+		t.Fatal("pending Route update mutated cloud resources")
+	}
+}
+
 func TestKeyedGraphRejectsMisplacedAndDuplicateChildrenBeforeMutation(t *testing.T) {
 	for _, test := range []struct {
 		name  string

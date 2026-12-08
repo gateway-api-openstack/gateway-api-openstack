@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -234,6 +235,11 @@ func buildControllerDeployment(
 	}
 	container := &deployment.Spec.Template.Spec.Containers[containerIndex]
 	container.Image = config.ControllerImage
+	for index, argument := range container.Args {
+		if strings.HasPrefix(argument, "--octavia-microversion=") {
+			container.Args[index] = "--octavia-microversion=" + config.Audit.Microversion
+		}
+	}
 	container.Command = nil
 	container.Env = nil
 	container.EnvFrom = []corev1.EnvFromSource{{
