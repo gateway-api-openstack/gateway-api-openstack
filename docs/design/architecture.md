@@ -1,7 +1,7 @@
 # Architecture
 
 This document describes the constrained HTTP implementation and identifies features that remain planned.
-Accepted [architecture decision records](adr/README.md) define the graph writer and class configuration contracts.
+The [architecture decision records](adr/README.md) document the ownership and mapping decisions behind this design.
 
 ## Problem statement
 
@@ -23,11 +23,12 @@ This project does not adopt or migrate its resources.
 - Existing OpenStack resources are not adopted.
 - Unsupported or unrepresentable behavior is rejected through status.
 
-The current profile supports multiple valid HTTP listeners and one selected HTTPRoute per Gateway, with one rule forwarding to a Service or redirecting to a fixed hostname.
+The current profile supports multiple valid HTTP listeners and one selected HTTPRoute per Gateway.
+The Route can forward through one rule or use multiple rules that each redirect to a fixed hostname.
 It supports multiple parent Gateways, namespace-based attachment, authorized cross-namespace Service references, exact and wildcard hostnames, Exact or PathPrefix paths, and exact header matches.
 NodePort is the default member mode.
-The opt-in IPv4 Endpoint implementation awaits live network validation under [ADR 0007](adr/0007-direct-endpoint-members.md).
-Concurrent routes, multiple rules, TLS, requested addresses, and backend policies remain unsupported in the deployed path.
+[ADR 0007](adr/0007-direct-endpoint-members.md) adds opt-in IPv4 Endpoint mode for networks where Amphora can reach Pod addresses and receive their replies.
+Concurrent Routes, HTTPS programming, requested addresses, and backend policies remain outside the current profile.
 
 ## Design principles
 
@@ -94,11 +95,11 @@ Ownership of a security group alone is insufficient authority to change a port.
 | Gateway | Amphora load balancer | One per Gateway. |
 | Gateway address | Allocated Floating IP or load balancer VIP | Existing addresses are not adopted, and requested Gateway addresses are unsupported. |
 | Listener | One HTTP listener per protocol and port | Logical listeners retain separate hostname constraints and status. Terminated HTTPS remains planned. |
-| HTTPRoute rule and match | Pool per forwarding rule, L7 policies per match, and conjunctive rules. A redirect has no backend pool. | One selected Route per Gateway, with one rule and either one backend or a fixed-hostname redirect. Multiple match and hostname alternatives are supported. |
+| HTTPRoute rule and match | Pool per forwarding rule and L7 policies per match. A redirect has no backend pool. | One forwarding rule or several fixed-hostname redirect rules. Each rule can match multiple paths and hostnames. |
 | NodePort mode | Members on eligible worker Node addresses and NodePorts | Requires a NodePort Service. |
-| Endpoint mode | Members on resolved EndpointSlice addresses and ports | Opt-in IPv4 development mode with no verified cloud environment. |
+| Endpoint mode | Members on resolved EndpointSlice addresses and ports | Opt-in IPv4 mode on an operator-provided network path. |
 | Class health settings | HTTP health monitor for the route pool | Backend-specific policy is deferred. |
-| TLS Secret | Planned PKCS12 certificate through the cloud key manager | Default certificate source for future HTTPS. Publication ownership and recovery remain unresolved. |
+| TLS Secret | Planned PKCS12 certificate through the cloud key manager | Default source for future HTTPS. Publishing a recoverable, verifiably owned certificate remains unimplemented. |
 | Frontend security | Octavia-managed or referenced VIP security groups | Referenced groups require API 2.29 and validated ingress prerequisites. Their rules remain operator-owned. |
 | Backend security | Unmanaged or referenced existing groups | Referenced mode validates worker ports and rule prerequisites without modifying them. |
 
@@ -158,7 +159,8 @@ Invalid references and unsupported rules remain explicit diagnostics, so a consu
 Endpoint conditions describe Kubernetes observations, not Amphora health or network reachability.
 
 For supplied HTTPS inputs, the compiler checks Gateway-to-Secret grants before validating the Secret type, certificate chain, and private key agreement.
-The compiled listener retains only the Secret identity and revision, without certificate or key payloads.
+A certificate revision consists of the Secret UID and a SHA-256 digest of its ordered DER certificate chain.
+Listeners referencing the same Secret share the result of one validation per reconciliation.
 Gateway reconciliation watches Secret metadata and indexes certificate references.
 It reads individual payloads through the uncached reader after validating live controller ownership and any required ReferenceGrant.
 Rotation, deletion, and grant changes update listener diagnostics without storing payloads in the cache, bindings, or status.
@@ -178,7 +180,7 @@ This translation does not authorize cleanup, which requires observed cloud ident
 
 The OpenStack adapter expands match priorities into contiguous policy positions, including each PathPrefix policy pair.
 Local tests cover multiple listeners, Routes, and rules, reordering, child replacement, and converged no-op behavior.
-The controller retains one selected Route per Gateway and one rule per Route because a missing backend must produce HTTP 500 without falling through to a broader match.
+The controller retains one selected Route per Gateway and limits forwarding to one rule because a missing backend must produce HTTP 500 without falling through to a broader match.
 The required response and action-ordering APIs remain unresolved under [ADR 0005](adr/0005-core-resource-mapping.md).
 Logical response outcomes do not enable those cloud actions or change the deployed unmatched-request behavior.
 Rejected listeners do not contribute physical listeners or forwarding matches.
@@ -267,7 +269,7 @@ OpenStack client metrics record request outcomes and latency.
 `gateway_api_openstack_openstack_request_starts_total` counts requests admitted by the shared limiter, using only service and method labels.
 Completion counters remain separate because in-flight requests can finish in a later measurement window.
 The provider stage includes waits within one call and does not measure full asynchronous convergence or traffic recovery.
-Use the [measurement guide](../development-layout.md#measure-reconciliation-changes) before increasing worker concurrency.
+Use the [measurement guide](../../CONTRIBUTING.md#measure-reconciliation-changes) before increasing worker concurrency.
 
 ## Controller responsibilities
 
@@ -286,7 +288,7 @@ The [class configuration reference](../reference/class-configuration.md) defines
 Member mode is fixed in the Gateway binding, and Endpoint mode does not depend on Node readiness or worker port identity.
 The controller does not alter user Services or network configuration to establish connectivity.
 Compatibility evidence must identify the forwarding mode, address family, CNI, routing, security, and actual traffic tested.
-Endpoint mode has local implementation evidence only.
+See the [compatibility record](../providers/compatibility.md#evidence-matrix) for tested paths.
 
 ## Class configuration and frozen topology
 
@@ -401,17 +403,17 @@ It does not share this controller's Gateway graph.
 
 ## Open design decisions
 
-The [ADR index](adr/README.md) records the accepted graph writer and class API decisions.
-The following boundaries remain open:
+The [ADR index](adr/README.md) lists the decisions accepted for development.
+The following contracts still need design or verification:
 
 - public artifact registry, promotion, signing, and any future identity migration
 - per-Gateway infrastructure parameters and merge semantics
 - managed changes to worker security groups
 - shared resource identity, reference counting, and uninstall behavior
 - activation of concurrent routes and rules, partial validity, and ordering across different HTTP actions
-- weighted and invalid backend behavior
-- Barbican identity, certificate rotation, and rollback
+- an Octavia representation for weighted backend groups and their individual error responses
+- verification of certificate ownership in PKCS12, hostname selection, rotation, and rollback
 - the backend policy API, whole-Service and port overlap, and conflict status
-- topology and CNI requirements for Pod IP members
+- support for additional CNI, routing, and address-family profiles beyond the IPv4 path in [ADR 0007](adr/0007-direct-endpoint-members.md)
 
 Implementation that changes one of these public or safety contracts requires a design decision and appropriate evidence.

@@ -28,7 +28,7 @@ The [conformance plan](testing-conformance.md) describes the separate Gateway AP
 Each class selects network placement and Node addresses through an OpenStackGatewayClassConfig.
 See the [configuration reference](reference/class-configuration.md) for the fields and [worker eligibility rules](reference/class-configuration.md#worker-nodeport-members).
 These instructions use NodePort mode.
-The experimental [direct endpoint mode](reference/class-configuration.md#direct-endpoint-members) has separate network prerequisites and awaits live validation.
+The experimental [direct endpoint mode](reference/class-configuration.md#direct-endpoint-members) requires a working IPv4 path between Amphora and the backend Pods.
 
 The controller does not create networks, subnets, routers, or backend security groups and does not attach security groups to worker ports.
 Establish that connectivity before creating a Gateway.
@@ -154,6 +154,11 @@ Every OpenStack service client in the process shares one request budget.
 This also covers authentication and token renewal, so increasing controller worker counts cannot bypass the limit by using another service client.
 Both request settings must be greater than zero.
 The equivalent command line flags are `--openstack-api-qps` and `--openstack-api-burst`.
+
+When Octavia or Neutron returns HTTP 429 with a valid `Retry-After` value, the controller defers new requests to that service until the delay expires.
+The delay applies across Gateways and includes reads.
+Requests to other services still use the configured request budget.
+If the response gives no usable delay, reconciliation uses its usual workqueue backoff.
 
 The base Deployment also sets these binary flags: leader election enabled, metrics on `:8080`, probes on `:8081`, and Octavia microversion `2.5`.
 Optional flavor, availability zone placement, and referenced frontend security groups require higher microversions and additional profile reads, as described in the [configuration reference](reference/class-configuration.md#validation-and-permissions).

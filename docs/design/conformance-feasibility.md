@@ -62,11 +62,13 @@ Octavia accepts a default certificate and a list of SNI certificate references, 
 The [Amphora driver](https://github.com/openstack/octavia/blob/19.0.0/octavia/amphorae/drivers/haproxy/rest_api_driver.py#L430) writes certificate paths without hostname filters to HAProxy's `crt-list`.
 Without those filters, [HAProxy uses certificate CN and SAN names](https://docs.haproxy.org/3.0/configuration.html#5.1-crt-list).
 
-For example, two logical listeners for `a.example.com` and `b.example.com` can select different certificates that both contain those two SANs.
-A list of certificate references loses the association between each listener hostname and its selected certificate.
-This source analysis identifies a mapping gap, not a measured TLS failure.
-Verify overlapping SANs, exact and wildcard hostnames, default selection, rotation, and listener removal before enabling the general Core HTTPS profile.
-Assess explicit hostname-to-certificate selection in the Octavia API and Amphora driver if the existing mapping fails those cases.
+In a direct Amphora test, an exact hostname and a wildcard hostname shared a port.
+Two distinct certificates had the same SANs and key type, so either certificate passed hostname verification for either request.
+Both hosts received the default certificate, even after the default and SNI references were swapped.
+The no-SNI handshake selected the configured default, and removing the exact certificate left the wildcard certificate serving both hosts.
+The HTTPS requests reached the backend in every configuration.
+The observed fingerprints show that these two reference arrangements could not preserve the intended hostname-to-certificate mapping.
+Evaluate an explicit hostname selector for each certificate reference in Octavia and the Amphora driver, and repeat these handshakes along with a certificate rotation test on any proposed mapping.
 HAProxy already supports SNI filters, so this does not establish a need for a new HAProxy feature.
 
 ## Upstream work
@@ -87,7 +89,7 @@ Required behavior refers to this project's direct Amphora Core target, while con
 | Request header operations | Required extension. | Add, set, and remove arbitrary request headers for the selected policy. Match the original request before applying transformations, and verify case-insensitive names, multiple values, and isolation from other routes. |
 | Redirects using request fields | Required extension. | Preserve the request hostname when no replacement is supplied, and retain unchanged path and query components. Extend the existing redirect behavior, including listener-port derivation, rather than adding a second fixed-host redirect feature. |
 | Weighted backend and error selection | Required behavior, mapping and API shape conditional. | Preserve Service weights and the invalid share that must return 500. Evaluate existing member weights first, using a documented precision bound and endpoint lifecycle cases. If they are insufficient, review selection among backend groups and error outcomes together. |
-| SNI certificate selection | Mapping gap, extension to verify. | Preserve each logical listener's hostname-to-certificate association when several HTTPS listeners share a port. Verify overlapping SANs and exact and wildcard precedence before proposing explicit SNI selectors. |
+| SNI certificate selection | Mapping gap observed on Amphora. | Preserve each logical listener's hostname-to-certificate association when several HTTPS listeners share a port. Evaluate explicit SNI selectors against the overlapping SAN case. |
 | L7 expression limits | Mapping gaps proven, extension shape conditional. | The shared-mapping tests below establish length failures for valid Gateway API paths, headers, and hostnames. Review a correct alternative representation or the needed API and storage extension. Core predicate counts do not currently require an increase. |
 
 The ordering work follows from Octavia's documented [REJECT, redirect, and forwarding precedence](https://docs.openstack.org/octavia/latest/user/guides/l7.html#policy-position).
@@ -110,10 +112,13 @@ The test fixtures demonstrate exact-hostname boundaries at 240 and 241 character
 Those hostname lengths are fixture-specific because the number of escaped dots also changes the generated length.
 The Core maximum of 16 headers plus path and hostname uses 18 predicates, below the policy limit.
 
-These are gaps in the current mapping, not proof that every alternative encoding is impossible.
-Do not add unreviewed predicate splitting or raise provider limits to make the tests pass.
 The controller rejects these inputs before acquiring a new Route binding, and the adapter repeats the shared validation before cloud mutation.
-Resolving the gaps remains part of full Core support and requires a scoped representation or upstream design.
+
+An offline experiment with the Octavia 19.0.0 Amphora template expressed a 1,024-character Exact path as 14 regular expressions in one policy.
+Each expression checked part of the path at a fixed offset, and the last one also checked where the path ended.
+The cases covered unreserved ASCII characters and slashes in two regular expression engines.
+Before adopting this mapping, define ownership for the extra rules and verify encoded paths and traffic through Amphora while the rules are created or replaced.
+Long PathPrefix matches, hostnames, and headers still need their own mappings.
 
 ### Review sequence
 
@@ -125,7 +130,8 @@ Keep each functional change reviewable with its API documentation and focused te
 Library releases and the matching Amphora build are integration dependencies, not additional features.
 
 Existing member registration, ordinary listener and pool creation, hostname and exact header matching, fixed-host redirects, and basic TLS termination do not each need a new Octavia feature.
-Their missing controller mapping and lifecycle work stays in this repository, while general SNI selection needs the proof above.
+Their missing controller mapping and lifecycle work stays in this repository.
+General SNI selection also needs a way to express the hostname association described above.
 
 ## Phase 4 proof cases
 
@@ -206,10 +212,10 @@ The payload candidate follows [PKCS12 bag attributes](https://www.rfc-editor.org
 Octavia already supplies a friendly name when [creating PKCS12 data](https://github.com/openstack/octavia/blob/19.0.0/octavia/certificates/manager/barbican.py), while its [consumer](https://github.com/openstack/octavia/blob/19.0.0/octavia/certificates/common/pkcs12.py) extracts the certificate and key without using that name for routing.
 Local experiments with synthetic certificates retained a structured ownership attribute and passed certificate/key extraction through the Octavia consumer and Go decoder.
 These checks establish file-format compatibility only, not Barbican storage, recovery, access control, or real TLS traffic.
-The reviewed [Go PKCS12 library at v0.7.4](https://github.com/SSLMate/go-pkcs12/blob/v0.7.4/pkcs12.go) does not expose the required attribute round trip through its normal certificate-and-key encode/decode API.
+The reviewed [Go PKCS12 library at v0.8.0](https://github.com/SSLMate/go-pkcs12/blob/v0.8.0/pkcs12.go) does not expose the required attribute round trip through its normal certificate-and-key encode/decode API.
 Its truststore encoder supports friendly names but does not produce the required certificate and private-key bundle.
 The decoder must expose bag attributes without discarding duplicate ownership markers.
-The [KDF implementation](https://github.com/SSLMate/go-pkcs12/blob/v0.7.4/crypto.go) also requires bounded iteration handling before decoding untrusted candidates.
+The [KDF implementation](https://github.com/SSLMate/go-pkcs12/blob/v0.8.0/crypto.go) also requires bounded iteration handling before decoding untrusted candidates.
 Payload size limits alone do not bound that work.
 These codec requirements remain implementation dependencies for ADR 0008.
 Use a maintained library enhancement rather than the experimental ASN.1 manipulation or deprecated conversion functions.
@@ -236,7 +242,8 @@ Replacing the key manager or adding an inline certificate transport is outside t
 
 The current compiler exposes unsupported action entry points in `internal/controller/httproute/httproute_actions.go` for request header modification, request-hostname-preserving redirects, and required HTTP responses.
 They return typed validation errors before binding or cloud mutation.
-The fixed-hostname redirect mapping is implemented under ADR 0005 with an API version prerequisite and local lifecycle coverage, and still needs live traffic evidence.
+The fixed-hostname redirect mapping under ADR 0005 requires Octavia API 2.9 or later.
+See the [compatibility record](../providers/compatibility.md#evidence-matrix) for the traffic checks.
 These negative tests preserve the rejection boundary and do not prove the corresponding Core behavior.
 
 The connectivity implementation under [ADR 0004](adr/0004-network-access-and-recovery.md) does not select a future Service forwarding or TLS ownership model.

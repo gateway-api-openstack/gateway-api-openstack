@@ -37,10 +37,11 @@ The controller uses Gateway API v1.6.1 Standard Channel and supports:
 
 - Multiple HTTP listeners, grouped by protocol and port in Octavia, with valid listeners preserved when a sibling is rejected
 - One selected HTTPRoute per Gateway, with multiple parent Gateways and listener attachments
-- One rule forwarding to a backend Service or redirecting to a fixed hostname, with multiple matches, exact or wildcard hostnames, Exact or PathPrefix paths, and exact headers
+- One forwarding rule or multiple fixed-hostname redirect rules, with exact or wildcard hostnames, Exact or PathPrefix paths, and exact header matches
+- Forwarding to one Service with positive weight while reporting the validity of any zero-weight backend references
 - Namespace-based Route attachment and ReferenceGrant-authorized Service references
 - Eligible worker NodePort members with Local or Cluster traffic policy
-- An opt-in IPv4 Endpoint mode for ClusterIP, headless, and NodePort Services, pending live network validation
+- An opt-in IPv4 Endpoint mode for ClusterIP, headless, and NodePort Services on a routable Pod network
 - Typed GatewayClass configuration with topology settings fixed for each Gateway
 - Optional Floating IP allocation and recovery after detachment
 - Referenced frontend and backend security groups without changing their rules
@@ -48,19 +49,15 @@ The controller uses Gateway API v1.6.1 Standard Channel and supports:
 - Ownership validation, restart recovery, and ordered cleanup
 
 The [class configuration reference](docs/reference/class-configuration.md) describes member modes and their network prerequisites.
-Concurrent routes and multiple rules remain disabled until the required backend error responses and action ordering can be represented safely.
+Concurrent Routes and combinations of forwarding, redirect, and error actions still require an Octavia mapping that preserves match precedence.
 TLS Secret references are observed and validated, but certificate publication and HTTPS programming remain unimplemented.
-Fixed-hostname redirects support 301 and 302 on HTTP listeners with Octavia API version 2.9 or later and still need live traffic validation.
+Fixed-hostname redirects support 301 and 302 on HTTP listeners with Octavia API version 2.9 or later.
 Weighted backends, request header modification, and redirects that retain the request hostname remain unimplemented in the deployed path.
 OVN, non-HTTP Route kinds, existing resource adoption, and proxy data planes are outside the current product scope.
 
 ## Development status
 
-Phase 4 connectivity features are implemented, with live validation and Core design work remaining.
-Phase 5 includes the logical HTTP model, shared backend input collection, reference watches, HTTP listener mapping, Gateway-specific Route bindings, and local Endpoint mode implementation.
-The expanded HTTP mapping has local tests and awaits live traffic validation.
-See the [compatibility record](docs/providers/compatibility.md) for completed checks and outstanding evidence.
-Development results do not establish general OpenStack support or Gateway API conformance.
+See the [compatibility record](docs/providers/compatibility.md) for development traffic tests, recovery checks, and the remaining validation for each feature.
 
 The [roadmap](ROADMAP.md) targets complete GATEWAY-HTTP Core support and all declared Extended features.
 It allows feature implementation and traffic validation to proceed alongside Octavia development after the corresponding design is accepted.

@@ -191,9 +191,8 @@ Keep the CRD installed until all installations using it have been removed.
 ## Direct endpoint members
 
 Set `spec.memberMode: Endpoint` on a class configuration to select the development implementation from [ADR 0007](../design/adr/0007-direct-endpoint-members.md).
-This mode has local tests but no verified OpenStack environment yet.
 Keep `backendSecurity.mode: Unmanaged` and select IPv4 VIP and member subnets.
-The current OpenStack E2E runner exercises NodePort modes and does not validate this path.
+Use the [Endpoint E2E scenario](../testing-openstack-e2e.md#exercise-direct-endpoint-backends) to verify traffic in the selected network.
 
 HTTPRoute continues to reference a Service port.
 The controller resolves that port through EndpointSlices and registers their IPv4 addresses and resolved TCP ports as Octavia members.
