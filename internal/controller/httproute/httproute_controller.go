@@ -157,7 +157,7 @@ func (r *Reconciler) reconcileNormal(ctx context.Context, scope *httpRouteScope)
 		scope.children = append(scope.children, child)
 		current, err := r.reconcileGatewayParents(ctx, child)
 		result = mergeRouteResults(result, current)
-		resultErr = errors.Join(resultErr, err)
+		resultErr = errors.Join(resultErr, err, child.rejectedParentReferenceError)
 	}
 	return result, resultErr
 }
@@ -173,18 +173,24 @@ func (r *Reconciler) reconcileGatewayParents(ctx context.Context, scope *httpRou
 	if len(scope.parents) == 0 {
 		return r.setRouteStatusesAndDetach(ctx, scope, nil)
 	}
+	if !managedParentsSupportInstalledVersion(scope.parents) {
+		return r.setRouteUnsupportedVersion(ctx, scope)
+	}
 	if err := r.observeParentAttachments(ctx, scope); err != nil {
 		return ctrl.Result{}, err
 	}
 	decision := cachedRouteDecision{}
-	if !managedParentsSupportInstalledVersion(scope.parents) {
-		return r.setRouteUnsupportedVersion(ctx, scope)
-	}
 	parent := scope.parents[0]
 	for _, candidate := range scope.parents {
 		if scope.parentAttachmentError(candidate.ref) == nil {
 			parent = candidate
 			break
+		}
+	}
+	if scope.rejectedParentReferences != nil || scope.rejectedParentReferenceError != nil {
+		if err := scope.parentAttachmentError(parent.ref); err != nil {
+			status := parentStatusUpdate{parent: parent.ref, status: statusForRouteBuildError(err)}
+			return r.setRouteStatusesAndDetach(ctx, scope, []parentStatusUpdate{status})
 		}
 	}
 	decision, err = r.validateCachedRouteDecision(ctx, scope.route, parent, decision)

@@ -75,8 +75,11 @@ func testGatewayDependencyWatches(t *testing.T, restConfig *rest.Config) {
 				t.Errorf("stop watch test manager: %v", err)
 			}
 			// Read recorded requests only after the controller worker has stopped.
-			if len(provider.Calls) != 0 {
-				t.Errorf("certificate validation issued %d cloud requests", len(provider.Calls))
+			for _, call := range provider.Calls {
+				if call.Identity.GatewayName == "certificates" {
+					t.Error("certificate validation issued a cloud request")
+					break
+				}
 			}
 		case <-time.After(envtestWaitTimeout):
 			t.Error("watch test manager did not stop")
@@ -177,4 +180,87 @@ func testGatewayDependencyWatches(t *testing.T, restConfig *rest.Config) {
 		t.Fatal(err)
 	}
 	check(metav1.ConditionFalse, gatewayv1.ListenerReasonRefNotPermitted)
+
+	// A grant for an unsupported kind still changes the listener's reason.
+	// The valid Secret with the same name must never satisfy that reference.
+	base := gateway.DeepCopy()
+	gateway.Spec.Listeners[0].TLS.CertificateRefs[0].Kind = ptr.To(gatewayv1.Kind("ConfigMap"))
+	if err := apiClient.Patch(t.Context(), gateway, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, gatewayv1.ListenerReasonRefNotPermitted)
+	other := &gatewayv1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{Name: "configmap", Namespace: certificateNamespace},
+		Spec:       *grant.Spec.DeepCopy(),
+	}
+	other.Spec.To[0].Kind = "ConfigMap"
+	if err := apiClient.Create(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, gatewayv1.ListenerReasonInvalidCertificateRef)
+	if err := apiClient.Delete(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, gatewayv1.ListenerReasonRefNotPermitted)
+
+	t.Run("Namespace selector with unchanged Route status", func(t *testing.T) {
+		testNamespaceListenerWatch(t, apiClient, config, gatewayNamespace, class.Name)
+	})
+}
+
+func testNamespaceListenerWatch(t *testing.T, apiClient client.Client, config controller.Config, gatewayNamespace, className string) {
+	ctx := t.Context()
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "watch-routes-envtest"}}
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "namespace-selector", Namespace: gatewayNamespace},
+		Spec: gatewayv1.GatewaySpec{GatewayClassName: gatewayv1.ObjectName(className), Listeners: []gatewayv1.Listener{
+			{Name: "public", Port: 80, Protocol: gatewayv1.HTTPProtocolType, AllowedRoutes: &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromAll)}}},
+			{Name: "team", Port: 8080, Protocol: gatewayv1.HTTPProtocolType, AllowedRoutes: &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{
+				From: ptr.To(gatewayv1.NamespacesFromSelector), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "blue"}},
+			}}},
+		}},
+	}
+	route := envtestHTTPRoute(namespace.Name, "shared-parent", gateway.Name, "backend")
+	route.Spec.ParentRefs[0].Namespace = ptr.To(gatewayv1.Namespace(gateway.Namespace))
+	for _, object := range []client.Object{namespace, gateway, route} {
+		if err := apiClient.Create(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The public listener accepts this parent throughout. The route controller
+	// need not publish another condition as the team listener gains or loses it.
+	route.Status.Parents = []gatewayv1.RouteParentStatus{{
+		ControllerName: config.ControllerName, ParentRef: route.Spec.ParentRefs[0],
+	}}
+	controller.SetCondition(&route.Status.Parents[0].Conditions, controller.Condition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), "Accepted", route.Generation))
+	if err := apiClient.Status().Update(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	check := func(teamRoutes int32) {
+		t.Helper()
+		waitForEnvtest(t, func(ctx context.Context) (bool, error) {
+			var current gatewayv1.Gateway
+			if err := apiClient.Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
+				return false, err
+			}
+			counts := map[gatewayv1.SectionName]int32{}
+			for _, listener := range current.Status.Listeners {
+				counts[listener.Name] = listener.AttachedRoutes
+			}
+			return len(counts) == 2 && counts["public"] == 1 && counts["team"] == teamRoutes, nil
+		})
+	}
+	check(0)
+	base := namespace.DeepCopy()
+	namespace.Labels["team"] = "blue"
+	if err := apiClient.Patch(ctx, namespace, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	base = namespace.DeepCopy()
+	delete(namespace.Labels, "team")
+	if err := apiClient.Patch(ctx, namespace, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
 }

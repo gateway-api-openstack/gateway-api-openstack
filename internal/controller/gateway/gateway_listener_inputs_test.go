@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	certutil "k8s.io/client-go/util/cert"
@@ -157,6 +158,50 @@ func TestListenerInputsFollowRotationRevocationAndDeletion(t *testing.T) {
 	if *absent.Certificates[localKey] != localBefore {
 		t.Fatal("deletion removed or changed the unrelated certificate observation")
 	}
+}
+
+func TestUnsupportedCertificateReferenceTracksPermission(t *testing.T) {
+	gateway, class, grant, secret := listenerInputFixtures()
+	gateway.Spec.Listeners[0].TLS.CertificateRefs[0].Kind = ptr.To(gatewayv1.Kind("ConfigMap"))
+	grant.Spec.To[0].Kind = "ConfigMap"
+	kubeClient := rawIndexedFakeClientBuilder(testScheme(t), testConfig()).WithObjects(gateway, class, secret).Build()
+	reader := &certificateInputReader{Reader: kubeClient}
+	r := &Reconciler{Client: kubeClient, APIReader: reader, Config: testConfig()}
+	ctx := t.Context()
+	if requests := r.gatewayRequestsForCertificateSecret(ctx, secret); len(requests) != 0 {
+		t.Fatalf("unreferenced Secret enqueued %v", requests)
+	}
+	if requests := r.gatewayRequestsForCertificateGrant(ctx, grant); len(requests) != 1 || requests[0].NamespacedName != client.ObjectKeyFromObject(gateway) {
+		t.Fatalf("matching grant enqueued %v", requests)
+	}
+	check := func(want gatewayv1.ListenerConditionReason) {
+		t.Helper()
+		input, err := r.collectListenerInputs(ctx, gateway)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evaluation := evaluateGatewayListeners(input)
+		if evaluation.err == nil {
+			t.Fatal("unsupported certificate reference was accepted")
+		}
+		r.setGatewayFailure(gateway, evaluation.err)
+		condition := meta.FindStatusCondition(gateway.Status.Listeners[0].Conditions, string(gatewayv1.ListenerConditionResolvedRefs))
+		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != string(want) {
+			t.Fatalf("ResolvedRefs = %#v, want False/%s", condition, want)
+		}
+		if len(reader.secretReads) != 0 {
+			t.Fatalf("read a Secret for an unsupported reference: %v", reader.secretReads)
+		}
+	}
+	check(gatewayv1.ListenerReasonRefNotPermitted)
+	if err := kubeClient.Create(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	check(gatewayv1.ListenerReasonInvalidCertificateRef)
+	if err := kubeClient.Delete(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	check(gatewayv1.ListenerReasonRefNotPermitted)
 }
 
 func TestListenerInputsDiscardPartialReadFailures(t *testing.T) {

@@ -41,7 +41,7 @@ func TestRouteGraphSharesBackendObservationAcrossCandidates(t *testing.T) {
 	unsupported := f.candidate("a-unsupported")
 	unsupported.Spec.Rules[0].BackendRefs[0].Weight = ptr.To(int32(80))
 	other := *unsupported.Spec.Rules[0].BackendRefs[0].DeepCopy()
-	other.Weight = ptr.To(int32(20))
+	other.Port, other.Weight = ptr.To(gatewayv1.PortNumber(8080)), ptr.To(int32(20))
 	unsupported.Spec.Rules[0].BackendRefs = append(unsupported.Spec.Rules[0].BackendRefs, other)
 	f.create(t, unsupported, f.candidate("z-candidate"))
 
@@ -138,6 +138,28 @@ func TestRouteGraphFenceDetectsBackendDependencyChanges(t *testing.T) {
 				t.Fatalf("changed dependency passed the mutation fence: %v", err)
 			}
 		})
+	}
+}
+
+func TestRouteGraphFenceDetectsDivergingBackendReferences(t *testing.T) {
+	f := newRouteModelInputFixture(t)
+	rule := &f.route.Spec.Rules[0]
+	alias := *rule.BackendRefs[0].DeepCopy()
+	alias.Weight = ptr.To(int32(3))
+	rule.BackendRefs = append(rule.BackendRefs, alias)
+	if err := f.client.Update(t.Context(), f.route); err != nil {
+		t.Fatal(err)
+	}
+	input := f.observe(t)
+	if len(input.Nodes) != 1 || len(input.Nodes[0].Spec.Rules) != 1 || len(input.Nodes[0].Spec.Rules[0].Members) != 1 {
+		t.Fatalf("repeated reference changed the Endpoint graph: %#v", input.Nodes)
+	}
+	rule.BackendRefs[1].Name = "another-service"
+	if err := f.client.Update(t.Context(), f.route); err != nil {
+		t.Fatal(err)
+	}
+	if err := input.Validate(t.Context()); !errors.Is(err, errHTTPRouteChanged) {
+		t.Fatalf("changed positive-weight reference passed the mutation fence: %v", err)
 	}
 }
 

@@ -58,6 +58,14 @@ func TestNodePortRouteUsesLogicalMatchAndSharedEndpointObservation(t *testing.T)
 	if reader.gets != 1 || reader.lists != 2 {
 		t.Fatalf("reads = %d gets, %d lists, want one Service, EndpointSlice list, and Node list", reader.gets, reader.lists)
 	}
+	alias := *route.Spec.Rules[0].BackendRefs[0].DeepCopy()
+	alias.Group, alias.Kind = ptr.To(gatewayv1.Group("")), ptr.To(gatewayv1.Kind("Service"))
+	alias.Namespace, alias.Weight = ptr.To(gatewayv1.Namespace(route.Namespace)), ptr.To(int32(7))
+	route.Spec.Rules[0].BackendRefs = append(route.Spec.Rules[0].BackendRefs, alias)
+	withAlias, err := r.buildRouteModelWithReader(t.Context(), reader, route, gateway)
+	if err != nil || !reflect.DeepEqual(withAlias, desired) || reader.gets != 2 || reader.lists != 4 {
+		t.Fatalf("repeated reference changed cloud graph or reads: %#v, %v (%d gets, %d lists)", withAlias, err, reader.gets, reader.lists)
+	}
 	route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{
 		Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{},
 	}}
