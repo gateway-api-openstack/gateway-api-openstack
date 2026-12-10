@@ -145,47 +145,33 @@ The controller never uses an unvalidated cascade.
 
 ### Logical HTTP model
 
-`internal/controller/model` compiles supplied Kubernetes observations without API calls or cloud mutations.
-It retains logical listeners, parent attachments, ordered HTTP matches, source object revisions, and Service backend groups with their weights and endpoint observations.
-It also preserves Core request header operations and redirects in filter order, including omitted redirect fields that depend on the incoming request.
-Runtime admission shares the filter validator and preserves `IncompatibleFilters` in parent status when filter conflicts reject the Route.
-The physical mapper implements ordinary forwarding and the scoped fixed-hostname redirect.
-It validates the same expanded path, hostname, and header predicates as the adapter before a new binding is acquired.
-Redirects read no backend Service, EndpointSlice, or Node and do not require worker security checks.
-Each rule records whether it forwards, redirects, or requires an HTTP response after matching.
-Omitted backends and wholly invalid positive-weight backends require 500, while a mixture retains each invalid backend's weight and response alongside valid backends.
-Each HTTP listener records an unmatched 404 separately from its ordered Route matches.
-Invalid references and unsupported rules remain explicit diagnostics, so a consumer cannot discard their traffic shares or silently forward their requests to a broader route.
-Endpoint conditions describe Kubernetes observations, not Amphora health or network reachability.
+`internal/controller/model` compiles Kubernetes observations into logical listeners, attachments, ordered matches, and backend groups without making API calls.
+The graph source collects Services and EndpointSlices once for the Route inventory and reads namespace labels when a listener uses a selector.
+It checks the target ReferenceGrant before reading a cross-namespace Service.
+Each reference retains its own authorization, weight, and endpoint observations, including references with a weight of zero.
+Endpoint readiness alone does not establish that Amphora can reach an endpoint.
 
-For supplied HTTPS inputs, the compiler checks Gateway-to-Secret grants before validating the Secret type, certificate chain, and private key agreement.
-A certificate revision consists of the Secret UID and a SHA-256 digest of its ordered DER certificate chain.
-Listeners referencing the same Secret share the result of one validation per reconciliation.
-Gateway reconciliation watches Secret metadata and indexes certificate references.
-It reads individual payloads through the uncached reader after validating live controller ownership and any required ReferenceGrant.
-Rotation, deletion, and grant changes update listener diagnostics without storing payloads in the cache, bindings, or status.
-Certificate publication and TLS programming remain disabled.
+The compiler keeps forwarding, redirects, and error responses as distinct outcomes.
+It preserves request header operations in filter order and derives a redirect's scheme and port from the accepting HTTP or terminated HTTPS listener.
+An omitted hostname refers to the incoming request, including on a wildcard listener.
+Each listener has a logical unmatched 404, and each invalid backend keeps its share of HTTP 500 responses at the original match priority.
+[ADR 0008](adr/0008-http-response-and-certificate-boundaries.md#backend-selection) defines the outcomes for empty Services and all-zero weights.
 
-Both member modes use the model's normalized match and selected Service port, reusing the same EndpointSlice observation for member selection.
-The graph source collects backend inputs for its complete current route inventory and compiles them once per observation.
-Service and EndpointSlice reads are shared across rules and routes, while backend weights, authorization results, and diagnostics remain separate.
-Cross-namespace targets are read only when an observed ReferenceGrant permits at least one referring route.
-Namespace labels are collected when listener attachment uses a namespace selector.
-The current single-route selection chooses the eligible Route without discarding unsupported rules or backend groups from validation.
-After admission, the graph source lowers the admitted Routes together and distributes the result by Route UID.
-This keeps policy priorities in one order across the Gateway and shares the Node observation across backend rules.
-The HTTP lowerer groups listeners by protocol and port, assigns typed child keys, and orders matches within each physical listener.
-It combines equivalent attachments without duplicating their cloud resources.
-This translation does not authorize cleanup, which requires observed cloud identity and durable bindings.
+Before binding a Route, the controller validates its filters and the actual path, hostname, header, and redirect values that Octavia would receive.
+Rejected listeners contribute no matches.
+Conflicting listeners are all excluded, and valid siblings can continue serving.
+The graph source groups accepted listeners by protocol and port, deduplicates equivalent attachments, and produces a single ordered list of matches per physical listener.
+For example, PathPrefix `/foo` needs both an exact `/foo` policy and a `/foo/` prefix policy to exclude `/foobar`.
+The mapper and adapter share validation of the expanded predicates.
+A redirect needs no backend member lookup or worker security check.
+The [HTTP mapping](adr/0005-core-resource-mapping.md#accepted-development-scope) limits the cloud actions that can be programmed today.
 
-The OpenStack adapter expands match priorities into contiguous policy positions, including each PathPrefix policy pair.
-Local tests cover multiple listeners, Routes, and rules, reordering, child replacement, and converged no-op behavior.
-The controller retains one selected Route per Gateway and limits forwarding to one rule because a missing backend must produce HTTP 500 without falling through to a broader match.
-The required response and action-ordering APIs remain unresolved under [ADR 0005](adr/0005-core-resource-mapping.md).
-Logical response outcomes do not enable those cloud actions or change the deployed unmatched-request behavior.
-Rejected listeners do not contribute physical listeners or forwarding matches.
-Valid listeners continue to reconcile, while conflicting listeners are all excluded rather than selecting a winner.
-A Gateway with no valid HTTP listeners follows the existing rejection and cleanup path.
+Gateway reconciliation watches Secret metadata.
+After confirming live controller ownership and any required ReferenceGrant, it reads the Secret payload through the uncached reader and validates the certificate chain and matching private key.
+Listeners that reference the same Secret share the result of one validation per reconciliation.
+The controller records the Secret UID and digest of the ordered DER certificate chain.
+Rotation, deletion, and grant changes update listener diagnostics without exposing payloads in the cache, bindings, or status.
+Publishing a verified certificate revision and programming the associated HTTPS listener remain [future work](adr/0008-http-response-and-certificate-boundaries.md#certificate-publication).
 
 ### One writer for each Gateway
 
@@ -257,7 +243,7 @@ Watch handlers use these relationships to enqueue affected objects.
 Node mapping filters by the frozen NodePort mode and reuses parent, Service, and endpoint reads within one event.
 Service, EndpointSlice, and ReferenceGrant mappers read each shared parent index once per invocation while retaining route contenders and direct cleanup requests.
 ReferenceGrant events include denied references so both granting and revoking permission trigger reevaluation.
-Namespace label changes follow routes in that namespace to parent listeners that use namespace selectors.
+Namespace label changes enqueue affected Routes and their parent Gateways so each listener's attached route count stays current even when the Route remains accepted by another listener.
 This temporary reuse does not replace the writer's live ownership checks or persist between events.
 
 Predicates react to readiness, schedulability, deletion, relevant labels, and selected addresses.
@@ -279,7 +265,9 @@ Read-only capability checks do not prove permission or quota to create a complet
 `supportedFeatures` remains empty until the corresponding pinned conformance behavior is covered.
 
 Gateway reconciliation validates listeners and bindings, checkpoints frozen topology, reports Gateway and listener status, and finalizes the recorded graph.
-HTTPRoute reconciliation validates parent attachment, selection, matches and backends, checkpoints route lifecycle, and writes its own parent status entries.
+HTTPRoute reconciliation evaluates each parent's attachment separately from the Route's backend references.
+A listener can deny attachment while the Route reports `ResolvedRefs=True` for an authorized, existing Service.
+The reconciler checkpoints the Route's binding and writes only its own parent status entries.
 The writer reuses those resource packages through small source interfaces and owns the shared mutation boundary.
 
 ## Backend connectivity
@@ -302,26 +290,6 @@ Only complete deletion or controller handoff releases it.
 A new Gateway can use the updated template.
 
 Per-Gateway infrastructure settings, managed backend security, and per-backend policies need separate scope, precedence, and ownership decisions.
-
-## HTTP and HTTPS boundaries
-
-Gateway API matches are alternatives, with conjunctive conditions within each match.
-The current path mapping uses ordered Octavia policies and rules.
-PathPrefix `/foo` needs an exact `/foo` policy and a `/foo/` prefix policy so that `/foobar` does not match.
-
-The [conformance guide](../testing-conformance.md) records current Core gaps.
-The [feasibility assessment](conformance-feasibility.md) identifies Octavia API blockers and designs needed for the broader compiler.
-The accepted [Core model boundaries](adr/0006-core-model-boundaries.md) and [HTTP mapping scope](adr/0005-core-resource-mapping.md#accepted-development-scope) guide implementation.
-The [response and certificate decision](adr/0008-http-response-and-certificate-boundaries.md) establishes response ownership, preserves backend selection outcomes, and selects PKCS12 payload ownership as the first publication direction.
-The corresponding action APIs, weighted selection representation, and certificate codec and recovery work remain incomplete.
-
-Kubernetes TLS Secrets are the planned default certificate source, but stock Amphora still requires cloud key manager references.
-Managed publication requires a certificate identity and lifecycle design, including rotation, rollback, SNI, and safe deletion.
-Optional operator-managed certificate references remain a separate proposal and would not transfer certificate ownership to this controller.
-The [certificate assessment](conformance-feasibility.md#certificate-transport-and-ownership) describes these paths and their limits.
-Service and certificate references use ReferenceGrant authorization.
-Certificate collection currently supplies diagnostics only, so it cannot authorize a TLS listener or Barbican resource.
-An HTTP-only deployment does not need Barbican.
 
 ## Failure and recovery
 

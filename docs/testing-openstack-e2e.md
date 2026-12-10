@@ -67,17 +67,9 @@ Run any NodePort diagnostic from the relevant network, then verify the complete 
 
 ## Validate changes incrementally
 
-Verify each change against a working traffic path.
-See the [development sequence](../ROADMAP.md#develop-and-verify-one-feature-at-a-time) for design and upstream API prerequisites.
-
-Start with the current revision on an approved existing Octavia environment and one Gateway load balancer.
-Run the [foundation checks](#foundation-checks), including actual HTTP traffic, active ownership, controller restarts, no-op observation, finalization, and the empty cleanup audit.
-Select existing referenced security groups when they are part of the intended configuration.
-The default shared project profile uses Local traffic policy and a selector for the approved workers.
-Use the [shared network test opt-in](#allow-network-checks-in-a-shared-project) for Cluster member transitions or owned Floating IP faults.
-Earlier results establish the baseline only for their recorded revision and environment.
-
-Select subsequent coverage by the boundary being changed:
+Run the [foundation checks](#foundation-checks) with a single Gateway, then select the scenarios that exercise your change.
+In a shared project, start with Local traffic policy on approved workers.
+Cluster member transitions and Floating IP recovery require the [shared network test opt-in](#allow-network-checks-in-a-shared-project).
 
 | Change | Live verification |
 | --- | --- |
@@ -89,19 +81,11 @@ Select subsequent coverage by the boundary being changed:
 | Certificate ownership | Use a separate design experiment to prove safe Barbican creation and discovery. The E2E runner does not publish certificates. |
 | A new listener, route, reference, HTTP action, or TLS behavior | Add a reusable E2E scenario with the implementation. Verify requests, status, input changes, affected existing traffic, and cleanup, then run the applicable upstream tests. |
 
-The current runner always executes its foundation checks and selected optional scenarios.
-It cannot run an arbitrary individual check or resume a previous graph.
-Use `memberTransitions` without `localLifecycle` when only the member transition is needed, avoiding the additional class lifecycle.
-Do not repeat unrelated optional profiles after each change, but repeat affected tests when controller code, API dependencies, Amphora builds, or network assumptions change.
-Keep reusable scenarios in the existing E2E suite and temporary API experiments local under the publication policy.
-
-Finish each run and verify cleanup before starting the next.
-Keep at most one test load balancer active unless a case, such as simultaneous topology isolation, has an explicitly approved larger scope.
-Retain failed runs for the documented recovery procedure rather than starting overlapping tests.
-The shared-project restrictions below also apply during Phase 5 development.
-
-The [compatibility record](providers/compatibility.md#evidence-matrix) lists completed development checks and outstanding live evidence.
-After individual features pass, verify their combinations and follow the [conformance guide](testing-conformance.md#prepare-the-suite) for the full profile.
+The runner always runs its foundation checks and cannot resume a previous graph.
+Use `memberTransitions` without `localLifecycle` when you only need the member check.
+Verify cleanup before starting another run, and use more than one load balancer only when the scenario and resource budget have been approved.
+Repeat affected tests when the controller, cloud APIs, Amphora image, or network path changes.
+For tests using the upstream fixtures, follow the [conformance guide](testing-conformance.md#prepare-the-suite).
 
 ## Prepare one configuration file
 
@@ -279,12 +263,15 @@ Validate each traffic policy separately when making a support claim.
 
 Set `scenarios.httpRouting: true` with both `kubernetes.expectedAPIServer` and `kubernetes.expectedClusterUID`.
 The scenario reuses one Gateway and first adds logical listeners on its existing port.
-It checks hostnames, exact headers, match alternatives, and isolation of an unsupported listener through parent status and HTTP traffic.
+It checks hostnames, match alternatives, and isolation of an unsupported listener through parent status and HTTP traffic.
+The exact header contains a space and a tab.
+Changing either character must stop the request from reaching the backend.
 Removing one section ParentRef must preserve the other section's traffic.
 For a Route with parents on different Gateways, use the [operator procedure](#operator-driven-validation).
 
 Wildcard hostname checks accept one or several labels before the suffix and reject the bare suffix and unrelated hostnames.
 PathPrefix checks accept `/echo` and `/echo/child` for `/echo` and reject `/echoes`.
+Use the [operator procedure for long paths](#verify-long-paths-through-the-vip) to exercise a match that needs multiple Octavia rules.
 
 The scenario then adds a physical HTTP listener on port `8080` alongside port `80`, replaces `8080` with `8081`, and restores the original listener set.
 Requests verify that each hostname forwards only through its intended port.
@@ -299,8 +286,10 @@ With `OctaviaManaged` frontend security, Octavia owns the load balancer security
 The scenario then replaces the Route in a run-owned namespace and exercises namespace selection and a Service ReferenceGrant through deny, allow, revoke, and allow again.
 Revoking access to the active Service must stop forwarding.
 The required HTTP 500 response remains unverified.
+Adding a second positive weight for the same Service port must preserve VIP traffic and all owned resource IDs.
 For a second backend with weight zero, it adds and revokes a grant and creates a selectorless ClusterIP Service.
 At each change, it checks the Route's reference status, sends a request through the VIP to the active backend, and verifies that the owned OpenStack resources keep their IDs.
+Removing and restoring the namespace selector label must detach and reattach the same Route, update the listener's route count, and restore VIP traffic.
 It restores the original Route before later recovery checks and includes temporary objects in normal cleanup.
 
 ### Exercise fixed-hostname redirects
@@ -529,6 +518,44 @@ Retain the controller and bindings if finalization remains blocked.
 | Referenced security repair | Remove the required NodePort rule from a test group, restore it, then detach and reattach only that group on one worker. Preserve all existing associations. | Check the HTTPRoute condition after each removal. After each repair, require the same member and load balancer to serve traffic. Other groups on the worker may still allow traffic while the prerequisite is missing. |
 | Backend traffic interruption | Give a dedicated backend port one security group with a single ingress rule that permits member traffic and health checks. Remove and restore that rule. | Use fresh VIP connections to observe the backend response, the loss of that response, and recovery. Check the member's operating status at each step and verify that the same backend process answers after repair. |
 | Gateway API bundle mismatch | In a dedicated test cluster, save the CRD metadata and change one bundle-version annotation to a mismatching value. | Require `SupportedVersion=False`, no provisioning or repair, and working finalization. Restore the annotation and verify recovery. This checks mismatch handling, not a real upgrade to another supported bundle. |
+
+### Verify long paths through the VIP
+
+Use one test Gateway with one HTTP listener, one exact hostname, one HTTPRoute with a single match and one Service backend.
+Use an Exact match on `/control` and a backend that returns an identifiable HTTP 200 response on arbitrary paths, such as `agnhost netexec`.
+Budget for two L7 policies and twelve rules on the existing listener.
+In a shared project, check current quota usage and get approval before starting this manual test.
+
+On a client that can reach the private VIP, set `vip_url` to the listener URL and `test_host` to the test hostname.
+Generate a 1,024-character path and a replacement that differs only in its last byte.
+
+```sh
+long_path=$(python3 -c 'print("/" + "a" * 500 + "%41" + "b" * 520)')
+replacement=${long_path%?}c
+probe() {
+  curl --silent --show-error --path-as-is --globoff --noproxy '*' --max-time 5 \
+    --header "Host: $test_host" --write-out '\nHTTP %{http_code}\n' "$vip_url$1"
+}
+```
+
+1. Run `probe /control` and `probe /unmatched`.
+   Record the backend marker and the unmatched frontend's status and body so you can distinguish their responses.
+2. Change the existing Route's path to `Exact` with value `$long_path`.
+   After the Route reports `Accepted=True` and `ResolvedRefs=True` for its current generation, wait for the VIP to serve the backend on `$long_path` and `$long_path?q=1`.
+   Requests for `$replacement`, `$long_path/child`, and the path with `%41` decoded to `A` must return the unmatched response.
+3. Change the same match to `PathPrefix`.
+   Verify that both `$long_path` and `$long_path/child` reach the backend and that `${long_path}suffix/child` returns the unmatched response.
+   Check the scoped audit for two owned policies and twelve rules.
+4. Replace the prefix with `$replacement`.
+   Probe `${long_path%?}d` at low frequency during the update and check that it never reaches the backend.
+   Once the replacement and its child reach the backend, the old path and its child must both return the unmatched response.
+5. Restore the original Exact match on `/control`.
+   Verify its traffic and the rejection of both long paths.
+   Wait for the audit to show one policy and two rules and confirm the original load balancer, listener, pool, monitor, and members retain their IDs.
+6. Delete the test Route and verify its policies and rules disappear.
+   Finish normal Gateway cleanup and confirm the scoped ownership audit is empty.
+
+Record the observed status for misses separately when checking the Gateway API requirement for a 404 response.
 
 ### Client fault tests
 
