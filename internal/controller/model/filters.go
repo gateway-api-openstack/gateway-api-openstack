@@ -58,6 +58,54 @@ type Redirect struct {
 	StatusCode int
 }
 
+// RedirectTarget is the Core redirect on an attached listener. A nil Hostname
+// preserves the request hostname. The incoming path and query are unchanged.
+type RedirectTarget struct {
+	Scheme     string
+	Hostname   *gatewayv1.PreciseHostname
+	Port       gatewayv1.PortNumber
+	StatusCode int
+}
+
+func (rule Rule) redirectTarget(listener *Listener) *RedirectTarget {
+	if rule.Action.Type != ActionRedirect {
+		return nil
+	}
+	var scheme string
+	switch listener.Protocol {
+	case gatewayv1.HTTPProtocolType:
+		scheme = "http"
+	case gatewayv1.HTTPSProtocolType:
+		if listener.TLS == nil {
+			return nil
+		}
+		scheme = "https"
+	default:
+		return nil
+	}
+	if redirect := RedirectAction(rule.Filters); redirect != nil {
+		return &RedirectTarget{Scheme: scheme, Hostname: redirect.Hostname, Port: listener.Port, StatusCode: redirect.StatusCode}
+	}
+	return nil
+}
+
+// RedirectAction finds the redirect in a validated Core filter list. A
+// RequestHeaderModifier only changes headers sent to a backend. No backend
+// receives a request when the listener returns a fixed-hostname redirect.
+func RedirectAction(filters []Filter) *Redirect {
+	var redirect *Redirect
+	for _, filter := range filters {
+		switch filter.Type {
+		case gatewayv1.HTTPRouteFilterRequestRedirect:
+			redirect = filter.Redirect
+		case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
+		default:
+			return nil
+		}
+	}
+	return redirect
+}
+
 // CompileFilters normalizes rule filters and reports invalid combinations.
 // Logical compilation and runtime admission share this validation, while the
 // caller separately checks whether the data plane can implement the actions.

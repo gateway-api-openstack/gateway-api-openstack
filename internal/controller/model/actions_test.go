@@ -64,9 +64,15 @@ func TestCompileRuleActions(t *testing.T) {
 			rule.BackendRefs[0].Weight = ptr.To(int32(0))
 			rule.BackendRefs = append(rule.BackendRefs, backendReference("missing", nil))
 		}, want: Action{Type: ActionResponse, StatusCode: http.StatusInternalServerError}},
-		{name: "all zero weights", change: func(rule *gatewayv1.HTTPRouteRule) {
+		{name: "all zero weights with a resolved Service", change: func(rule *gatewayv1.HTTPRouteRule) {
 			rule.BackendRefs[0].Weight = ptr.To(int32(0))
 			rule.BackendRefs = append(rule.BackendRefs, backendReference("missing", ptr.To(int32(0))))
+		}, want: Action{Type: ActionResponse, StatusCode: http.StatusServiceUnavailable}},
+		{name: "all zero weights with only invalid backends", change: func(rule *gatewayv1.HTTPRouteRule) {
+			rule.BackendRefs = []gatewayv1.HTTPBackendRef{backendReference("missing", ptr.To(int32(0)))}
+		}, want: Action{Type: ActionResponse, StatusCode: http.StatusInternalServerError}},
+		{name: "negative weight alongside a forwarding backend", change: func(rule *gatewayv1.HTTPRouteRule) {
+			rule.BackendRefs = append(rule.BackendRefs, backendReference("backend", ptr.To(int32(-1))))
 		}, wantReason: gatewayv1.RouteReasonUnsupportedValue},
 		{name: "unsupported rule option", change: func(rule *gatewayv1.HTTPRouteRule) {
 			rule.BackendRefs = nil

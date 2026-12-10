@@ -72,8 +72,10 @@ func TestLogicalModelCannotEnableUnmappedNodePortBehavior(t *testing.T) {
 		name   string
 		change func(*gatewayv1.HTTPRoute)
 	}{
-		{name: "multiple backends", change: func(route *gatewayv1.HTTPRoute) {
-			route.Spec.Rules[0].BackendRefs = append(route.Spec.Rules[0].BackendRefs, route.Spec.Rules[0].BackendRefs[0])
+		{name: "multiple Service ports", change: func(route *gatewayv1.HTTPRoute) {
+			other := *route.Spec.Rules[0].BackendRefs[0].DeepCopy()
+			other.Port = ptr.To(gatewayv1.PortNumber(8080))
+			route.Spec.Rules[0].BackendRefs = append(route.Spec.Rules[0].BackendRefs, other)
 		}},
 		{name: "unresolved filter", change: func(route *gatewayv1.HTTPRoute) {
 			route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterExtensionRef}}
@@ -102,6 +104,7 @@ func TestLogicalModelCannotEnableUnmappedNodePortBehavior(t *testing.T) {
 			route := mapperTestHTTPRoute(gateway.Namespace, "api", gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}, "backend")
 			route.UID = "route-uid"
 			service, endpoints, _ := validNodePortBackend(gateway.Namespace, "backend")
+			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{Name: "other", Port: 8080, NodePort: 31080})
 			test.change(route)
 			logical, err := model.Compile(model.Input{
 				Gateway: gateway, Routes: []gatewayv1.HTTPRoute{*route},

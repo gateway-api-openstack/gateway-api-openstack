@@ -17,6 +17,7 @@ limitations under the License.
 package model
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -74,7 +75,8 @@ func TestResolveListenerTLSRetainsOnlyCertificateRevision(t *testing.T) {
 
 	secret.ResourceVersion = "metadata-update"
 	secret.Annotations = map[string]string{"example.com/test": "new value"}
-	secret.Data[corev1.TLSCertKey] = append([]byte("\n"), secret.Data[corev1.TLSCertKey]...)
+	pemData := bytes.ReplaceAll(secret.Data[corev1.TLSCertKey], []byte("\n"), []byte("\r\n"))
+	secret.Data[corev1.TLSCertKey] = append([]byte("Certificate chain\r\n\r\n"), pemData...)
 	if revision(secret) != want {
 		t.Fatal("metadata or PEM formatting changed the certificate revision")
 	}
@@ -281,6 +283,13 @@ func TestResolveListenerTLSRejectsInvalidSecrets(t *testing.T) {
 		}},
 		{name: "invalid chain", change: func(secret *corev1.Secret) {
 			secret.Data[corev1.TLSCertKey] = append(secret.Data[corev1.TLSCertKey], pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("invalid chain")})...)
+		}},
+		{name: "truncated intermediate PEM", change: func(secret *corev1.Secret) {
+			secret.Data[corev1.TLSCertKey] = append(secret.Data[corev1.TLSCertKey], "-----BEGIN CERTIFICATE-----\nYWJj\n"...)
+		}},
+		{name: "invalid PEM between valid certificates", change: func(secret *corev1.Secret) {
+			bad := []byte("-----BEGIN CERTIFICATE-----\ninvalid!\n-----END CERTIFICATE-----\n")
+			secret.Data[corev1.TLSCertKey] = slices.Concat(secret.Data[corev1.TLSCertKey], bad, other.Data[corev1.TLSCertKey])
 		}},
 		{name: "deleting", change: func(secret *corev1.Secret) { secret.DeletionTimestamp = ptr.To(metav1.NewTime(time.Unix(2, 0))) }},
 		{name: "absent", change: func(secret *corev1.Secret) { secret.Name = "another" }},
