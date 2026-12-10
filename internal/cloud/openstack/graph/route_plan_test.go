@@ -21,6 +21,8 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
@@ -40,6 +42,57 @@ func TestBuildRouteEnsurePlanDisablesPolicyBeforeChangingRules(t *testing.T) {
 	if len(plan) == 0 || plan[0] != (routeMutation{kind: routeMutationDisablePolicy, id: "policy-1"}) {
 		t.Fatalf("first route mutation = %#v, want policy disable", firstRouteMutation(plan))
 	}
+}
+
+func TestPathChunkReplacement(t *testing.T) {
+	desired, actual := convergedRoutePlanFixture()
+	policy := &actual.policies[0]
+	desired.policies[0].path = "/" + strings.Repeat("a", 255)
+	checkPlan := func(want ...routeMutationKind) []routeMutation {
+		t.Helper()
+		plan, _, err := buildRouteEnsurePlan(desired, actual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kinds []routeMutationKind
+		for _, step := range plan {
+			kinds = append(kinds, step.kind)
+		}
+		if !slices.Equal(kinds, want) {
+			t.Fatalf("mutation kinds = %v, want %v", kinds, want)
+		}
+		return plan
+	}
+
+	checkPlan(routeMutationDisablePolicy, routeMutationUpdateRule, routeMutationCreateRule)
+	policy.policy.AdminStateUp = false
+	plan := checkPlan(routeMutationUpdateRule, routeMutationCreateRule)
+	if plan[0].id != "rule-path" || plan[1].rule.key.Predicate != "path-1" || plan[1].rule.role != roleRulePath {
+		t.Fatalf("replacement changed the first path identity or second chunk role: %+v", plan)
+	}
+	policy.rules[0].rule.CompareType = string(plan[0].rule.compareType)
+	policy.rules[0].rule.Value = plan[0].rule.value
+	checkPlan(routeMutationCreateRule)
+	second := plan[1].rule
+	policy.rules = append(policy.rules, observedRouteRule{role: second.role, key: second.key,
+		rule: l7policies.Rule{ID: "chunk-1", RuleType: string(second.ruleType), CompareType: string(second.compareType),
+			Value: second.value, AdminStateUp: true}})
+	checkPlan(routeMutationEnablePolicy)
+	policy.policy.AdminStateUp = true
+	checkPlan()
+
+	desired.policies[0].path = "/short"
+	checkPlan(routeMutationDisablePolicy, routeMutationUpdateRule, routeMutationDeleteRule)
+	policy.policy.AdminStateUp = false
+	plan = checkPlan(routeMutationUpdateRule, routeMutationDeleteRule)
+	if plan[0].id != "rule-path" || plan[1].id != "chunk-1" || plan[1].parentID != policy.policy.ID {
+		t.Fatalf("shrinking the path targeted the wrong rules: %+v", plan)
+	}
+	policy.rules[0].rule.CompareType = string(plan[0].rule.compareType)
+	policy.rules[0].rule.Value = plan[0].rule.value
+	checkPlan(routeMutationDeleteRule)
+	policy.rules = policy.rules[:1]
+	checkPlan(routeMutationEnablePolicy)
 }
 
 func TestBuildRouteEnsurePlanPreservesUnchangedListenerPolicy(t *testing.T) {
