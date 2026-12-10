@@ -21,6 +21,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -67,7 +68,7 @@ func (s *openStackSuite) verifyHTTPRouting(ctx context.Context) error {
 	}
 	route.Spec.Hostnames = append(route.Spec.Hostnames, alternate)
 	route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{
-		{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/echo")}, Headers: []gatewayv1.HTTPHeaderMatch{{Name: "X-E2E-Route", Value: s.config.RunID}}},
+		{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/echo")}, Headers: []gatewayv1.HTTPHeaderMatch{{Name: "X-E2E-Route", Value: s.routingHeaderValue()}}},
 		{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/healthz")}},
 	}
 	route.Spec.ParentRefs = append(route.Spec.ParentRefs, gatewayv1.ParentReference{Name: gatewayName, SectionName: ptr.To(gatewayv1.SectionName("alternate"))})
@@ -296,14 +297,19 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	if err := s.waitForGateway(ctx, 0); err != nil {
 		return err
 	}
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s.routingNamespaceName(), Annotations: map[string]string{runAnnotation: s.config.RunID}, Labels: map[string]string{"e2e.gateway-api-openstack.github.io/run": s.config.RunID}}}
+	const selectorLabel = "e2e.gateway-api-openstack.github.io/run"
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{selectorLabel: s.config.RunID}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: s.routingNamespaceName(), Annotations: map[string]string{runAnnotation: s.config.RunID},
+		Labels: maps.Clone(selector.MatchLabels),
+	}}
 	s.routingNamespaceCreated = true
 	if err := s.client.Create(ctx, namespace); err != nil {
 		return err
 	}
 	s.routingNamespaceUID = namespace.UID
 	original := gatewaySpec.DeepCopy()
-	gatewaySpec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromSelector), Selector: &metav1.LabelSelector{MatchLabels: namespace.Labels}}}
+	gatewaySpec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromSelector), Selector: selector}}
 	if err := s.patchRoutingGateway(ctx, gatewaySpec); err != nil {
 		return err
 	}
@@ -342,12 +348,12 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 			}
 		}
 	}
-	if err := s.verifyZeroWeightReference(ctx, route); err != nil {
-		return fmt.Errorf("zero-weight backend reference: %w", err)
+	if err := s.verifyBackendReferenceChanges(ctx, route); err != nil {
+		return fmt.Errorf("backend reference changes: %w", err)
 	}
 	// Namespace selector removal must detach the Route independently of its grant.
 	base := namespace.DeepCopy()
-	namespace.Labels = nil
+	delete(namespace.Labels, selectorLabel)
 	if err := s.client.Patch(ctx, namespace, controller.OptimisticMergeFrom(base)); err != nil {
 		return err
 	}
@@ -356,6 +362,23 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	}
 	if err := s.waitForGateway(ctx, 0); err != nil {
 		return err
+	}
+	if err := s.verifyRoutingRejected(ctx); err != nil {
+		return fmt.Errorf("namespace selector removed: %w", err)
+	}
+	base = namespace.DeepCopy()
+	metav1.SetMetaDataLabel(&namespace.ObjectMeta, selectorLabel, s.config.RunID)
+	if err := s.client.Patch(ctx, namespace, controller.OptimisticMergeFrom(base)); err != nil {
+		return err
+	}
+	if err := s.waitRoutingParents(ctx, key, 1); err != nil {
+		return err
+	}
+	if err := s.waitForGateway(ctx, 1); err != nil {
+		return err
+	}
+	if err := s.verifyExternalTraffic(ctx); err != nil {
+		return fmt.Errorf("namespace selector restored: %w", err)
 	}
 	if err := s.deleteCrossNamespaceRoute(ctx); err != nil {
 		return err
@@ -382,7 +405,7 @@ func (s *openStackSuite) routingBackendGrant(fromNamespace, service string) *gat
 	}
 }
 
-func (s *openStackSuite) verifyZeroWeightReference(ctx context.Context, route *gatewayv1.HTTPRoute) error {
+func (s *openStackSuite) verifyBackendReferenceChanges(ctx context.Context, route *gatewayv1.HTTPRoute) error {
 	before, err := s.readOwnershipAudit(ctx, false)
 	if err != nil {
 		return err
@@ -401,15 +424,23 @@ func (s *openStackSuite) verifyZeroWeightReference(ctx context.Context, route *g
 			return err
 		}
 		if ownershipAuditFingerprint(after.Resources) != fingerprint {
-			return fmt.Errorf("changing the zero-weight reference changed the forwarding graph")
+			return fmt.Errorf("changing backend references to the same forwarding destination changed the owned resource IDs")
 		}
 		return nil
 	}
-	const standby = "standby"
 	spec := route.Spec.DeepCopy()
-	inactive := spec.Rules[0].BackendRefs[0].DeepCopy()
-	inactive.Name, inactive.Weight = standby, ptr.To(int32(0))
-	spec.Rules[0].BackendRefs = append(spec.Rules[0].BackendRefs, *inactive)
+	second := spec.Rules[0].BackendRefs[0].DeepCopy()
+	second.Weight = ptr.To(int32(3))
+	spec.Rules[0].BackendRefs = append(spec.Rules[0].BackendRefs, *second)
+	if err := s.patchRoutingRoute(ctx, key, route.UID, *spec); err != nil {
+		return err
+	}
+	if err := check(gatewayv1.RouteReasonResolvedRefs); err != nil {
+		return fmt.Errorf("repeated reference to the same Service port: %w", err)
+	}
+	const standby = "standby"
+	refs := spec.Rules[0].BackendRefs
+	refs[1].Name, refs[1].Weight = standby, ptr.To(int32(0))
 	if err := s.patchRoutingRoute(ctx, key, route.UID, *spec); err != nil {
 		return err
 	}
@@ -477,26 +508,28 @@ func (s *openStackSuite) deleteRoutingNamespace(ctx context.Context) error {
 // These requests check match alternatives and exact headers without assuming
 // the not-yet-supported Core status code for an unmatched request.
 func (s *openStackSuite) verifyRoutingPredicates(ctx context.Context) error {
+	header := s.routingHeaderValue()
 	for _, check := range []struct {
-		path, header string
-		allowed      bool
+		name, path, header string
+		allowed            bool
 	}{
-		{path: "/healthz", allowed: true},
-		{path: "/echo?msg=unexpected", header: "different-run", allowed: false},
+		{name: "alternate path without a header", path: "/healthz", allowed: true},
+		{name: "space replaced with tab", path: "/echo?msg=unexpected", header: strings.ReplaceAll(header, " ", "\t")},
+		{name: "tab replaced with space", path: "/echo?msg=unexpected", header: strings.ReplaceAll(header, "\t", " ")},
 	} {
 		status, err := s.routingStatus(ctx, check.path, check.header)
 		if err != nil {
 			return err
 		}
 		if (status == http.StatusOK) != check.allowed {
-			return fmt.Errorf("HTTP match alternative or exact header check failed")
+			return fmt.Errorf("%s returned HTTP %d", check.name, status)
 		}
 	}
 	return nil
 }
 
 func (s *openStackSuite) verifyRoutingRejected(ctx context.Context) error {
-	status, err := s.routingStatus(ctx, "/echo?msg=unexpected", s.config.RunID)
+	status, err := s.routingStatus(ctx, "/echo?msg=unexpected", s.routingHeaderValue())
 	if err != nil {
 		return err
 	}

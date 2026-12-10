@@ -45,7 +45,9 @@ func TestZeroWeightReferenceLifecycle(t *testing.T) {
 	primary := route.Spec.Rules[0].BackendRefs[0]
 	inactive := *primary.DeepCopy()
 	inactive.Name, inactive.Namespace, inactive.Weight = "standby", ptr.To(gatewayv1.Namespace("other")), ptr.To(int32(0))
-	route.Spec.Rules[0].BackendRefs = []gatewayv1.HTTPBackendRef{inactive, primary}
+	alias := *primary.DeepCopy()
+	alias.Namespace, alias.Weight = ptr.To(gatewayv1.Namespace(route.Namespace)), ptr.To(int32(7))
+	route.Spec.Rules[0].BackendRefs = []gatewayv1.HTTPBackendRef{inactive, primary, alias}
 	service, endpoints, worker := validNodePortBackend(route.Namespace, "primary")
 	standby, standbyEndpoints, _ := validNodePortBackend("other", "standby")
 	standby.Spec.Ports[0].NodePort = 31080
@@ -174,6 +176,7 @@ func TestZeroWeightReferenceLifecycle(t *testing.T) {
 
 	promoted = true
 	route.Spec.Rules[0].BackendRefs[0].Weight, route.Spec.Rules[0].BackendRefs[1].Weight = nil, ptr.To(int32(0))
+	route.Spec.Rules[0].BackendRefs[2].Weight = ptr.To(int32(0))
 	route.Generation++
 	if err := kube.Update(t.Context(), route); err != nil {
 		t.Fatal(err)

@@ -49,10 +49,23 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 	slices.SortFunc(input.Routes, func(a, b gatewayv1.HTTPRoute) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID))
 	})
-	if err := collectRouteNamespaces(ctx, reader, &input); err != nil {
+	if err := CollectRouteNamespaces(ctx, reader, &input); err != nil {
 		return model.Input{}, err
 	}
 
+	if err := collectBackendServices(ctx, reader, &input, true); err != nil {
+		return model.Input{}, err
+	}
+	return input, nil
+}
+
+// CollectBackendReferences reads authorized Services and their ReferenceGrants.
+// Resolving a reference does not depend on EndpointSlice availability.
+func CollectBackendReferences(ctx context.Context, reader client.Reader, input *model.Input) error {
+	return collectBackendServices(ctx, reader, input, false)
+}
+
+func collectBackendServices(ctx context.Context, reader client.Reader, input *model.Input, includeEndpoints bool) error {
 	references := backendServiceReferences(input.Routes)
 	grantNamespaces := map[string]struct{}{}
 	for target, sources := range references {
@@ -65,7 +78,7 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 	for _, namespace := range slices.Sorted(maps.Keys(grantNamespaces)) {
 		var grants gatewayv1.ReferenceGrantList
 		if err := reader.List(ctx, &grants, client.InNamespace(namespace)); err != nil {
-			return model.Input{}, fmt.Errorf("list backend ReferenceGrants in namespace %s: %w", namespace, err)
+			return fmt.Errorf("list backend ReferenceGrants in namespace %s: %w", namespace, err)
 		}
 		input.ReferenceGrants = append(input.ReferenceGrants, grants.DeepCopy().Items...)
 	}
@@ -92,23 +105,23 @@ func CollectBackendInputs(ctx context.Context, reader client.Reader, gateway *ga
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return model.Input{}, fmt.Errorf("get backend Service %s: %w", key, err)
+			return fmt.Errorf("get backend Service %s: %w", key, err)
 		}
 		// Keep deleting Services so callers can distinguish pending deletion from absence.
 		input.Services = append(input.Services, *service.DeepCopy())
-		if !needsEndpoints || !service.DeletionTimestamp.IsZero() || service.Spec.Type == corev1.ServiceTypeLoadBalancer || service.Spec.Type == corev1.ServiceTypeExternalName {
+		if !includeEndpoints || !needsEndpoints || !service.DeletionTimestamp.IsZero() || service.Spec.Type == corev1.ServiceTypeLoadBalancer || service.Spec.Type == corev1.ServiceTypeExternalName {
 			continue
 		}
 		var endpointSlices discoveryv1.EndpointSliceList
 		if err := reader.List(ctx, &endpointSlices, client.InNamespace(key.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: key.Name}); err != nil {
-			return model.Input{}, fmt.Errorf("list EndpointSlices for Service %s: %w", key, err)
+			return fmt.Errorf("list EndpointSlices for Service %s: %w", key, err)
 		}
 		input.EndpointSlices = append(input.EndpointSlices, endpointSlices.DeepCopy().Items...)
 	}
 	slices.SortFunc(input.EndpointSlices, func(a, b discoveryv1.EndpointSlice) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
-	return input, nil
+	return nil
 }
 
 // backendServiceReferences records whether each source namespace sends traffic
@@ -132,7 +145,9 @@ func backendServiceReferences(routes []gatewayv1.HTTPRoute) map[types.Namespaced
 	return references
 }
 
-func collectRouteNamespaces(ctx context.Context, reader client.Reader, input *model.Input) error {
+// CollectRouteNamespaces observes labels used by listener namespace selectors.
+// A missing namespace cannot match a selector. Other errors leave attachment undecided.
+func CollectRouteNamespaces(ctx context.Context, reader client.Reader, input *model.Input) error {
 	needsLabels := slices.ContainsFunc(input.Gateway.Spec.Listeners, func(listener gatewayv1.Listener) bool {
 		if listener.AllowedRoutes == nil || listener.AllowedRoutes.Namespaces == nil {
 			return false

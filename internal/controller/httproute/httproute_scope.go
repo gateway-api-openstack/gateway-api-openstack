@@ -68,15 +68,17 @@ type routeProviderWarning struct {
 }
 
 type httpRouteScope struct {
-	identity    cloud.Identity
-	parents     []managedRouteParent
-	attachments []model.ParentAttachment
-	children    []*httpRouteScope
-	route       *gatewayv1.HTTPRoute
-	statusPlan  *routeStatusPlan
-	warning     *routeProviderWarning
-	patchCause  error
-	skipPatch   bool
+	identity                     cloud.Identity
+	parents                      []managedRouteParent
+	attachments                  []model.ParentAttachment
+	rejectedParentReferences     *metav1.Condition
+	rejectedParentReferenceError error
+	children                     []*httpRouteScope
+	route                        *gatewayv1.HTTPRoute
+	statusPlan                   *routeStatusPlan
+	warning                      *routeProviderWarning
+	patchCause                   error
+	skipPatch                    bool
 }
 
 func (r *Reconciler) newHTTPRouteScope(
@@ -370,7 +372,8 @@ func (p *routeStatusPlan) apply(config controller.Config, route *gatewayv1.HTTPR
 func applyRouteParentStatuses(config controller.Config, route *gatewayv1.HTTPRoute, updates []parentStatusUpdate) {
 	mergeRouteParentStatuses(config, route, updates, func(parent *gatewayv1.RouteParentStatus, status routeReconcileStatus) bool {
 		controller.SetCondition(&parent.Conditions, controller.Condition(string(gatewayv1.RouteConditionAccepted), status.accepted, status.acceptedReason, status.acceptedMessage, route.Generation))
-		controller.SetCondition(&parent.Conditions, controller.Condition(string(gatewayv1.RouteConditionResolvedRefs), status.resolved, status.resolvedReason, status.resolvedMessage, route.Generation))
+		resolvedGeneration := controller.ConditionObservedGeneration(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs), route.Generation, !status.referenceReadFailed)
+		controller.SetCondition(&parent.Conditions, controller.Condition(string(gatewayv1.RouteConditionResolvedRefs), status.resolved, status.resolvedReason, status.resolvedMessage, resolvedGeneration))
 		controller.SetCondition(&parent.Conditions, controller.Condition(config.Domain()+"/Programmed", status.programmed, status.programmedReason, status.programmedMessage, route.Generation))
 		return false
 	})
@@ -388,7 +391,7 @@ func applyRouteProviderFailureStatuses(
 			parent.Conditions,
 			string(gatewayv1.RouteConditionResolvedRefs),
 			route.Generation,
-			referencesEvaluated,
+			!status.referenceReadFailed && (referencesEvaluated || status.resolved != metav1.ConditionUnknown),
 		)
 		programmedGeneration := controller.ConditionObservedGeneration(
 			parent.Conditions,
@@ -556,6 +559,12 @@ func (s *httpRouteScope) expandParentStatuses(updates []parentStatusUpdate) []pa
 		}
 		if err := s.parentAttachmentError(parent.ref); err != nil {
 			status = statusForRouteBuildError(err)
+			if s.rejectedParentReferences != nil {
+				status = status.withReferences(s.rejectedParentReferences)
+			} else if s.rejectedParentReferenceError != nil {
+				status = status.withReferences(nil)
+				status.referenceReadFailed = true
+			}
 		}
 		result = append(result, parentStatusUpdate{parent: parent.ref, status: status})
 	}

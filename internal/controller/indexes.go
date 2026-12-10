@@ -207,40 +207,37 @@ func controllerFieldIndexes(config Config) []controllerFieldIndex {
 
 func gatewayCertificateSecretKeys(object client.Object) []string {
 	keys := make(map[string]struct{})
-	for _, key := range gatewayCertificateReferences(object) {
-		keys[ObjectKeyString(key)] = struct{}{}
+	for _, reference := range gatewayCertificateReferences(object) {
+		if key, supported := model.CertificateSecretReference(object.GetNamespace(), reference); supported && key.Namespace != "" && key.Name != "" {
+			keys[ObjectKeyString(key)] = struct{}{}
+		}
 	}
 	return sortedIndexKeys(keys)
 }
 
 func gatewayCertificateNamespaceKeys(object client.Object) []string {
 	keys := make(map[string]struct{})
-	for _, key := range gatewayCertificateReferences(object) {
-		if key.Namespace != object.GetNamespace() {
-			keys[key.Namespace] = struct{}{}
+	for _, reference := range gatewayCertificateReferences(object) {
+		if reference.Namespace != nil && *reference.Namespace != "" && string(*reference.Namespace) != object.GetNamespace() {
+			keys[string(*reference.Namespace)] = struct{}{}
 		}
 	}
 	return sortedIndexKeys(keys)
 }
 
-func gatewayCertificateReferences(object client.Object) []types.NamespacedName {
+func gatewayCertificateReferences(object client.Object) []gatewayv1.SecretObjectReference {
 	gateway, ok := object.(*gatewayv1.Gateway)
 	if !ok {
 		return nil
 	}
-	var keys []types.NamespacedName
+	var references []gatewayv1.SecretObjectReference
 	for _, listener := range gateway.Spec.Listeners {
 		if listener.Protocol != gatewayv1.HTTPSProtocolType || listener.TLS == nil {
 			continue
 		}
-		for _, reference := range listener.TLS.CertificateRefs {
-			key, supported := model.CertificateSecretReference(gateway.Namespace, reference)
-			if supported && key.Namespace != "" && key.Name != "" {
-				keys = append(keys, key)
-			}
-		}
+		references = append(references, listener.TLS.CertificateRefs...)
 	}
-	return keys
+	return references
 }
 
 // ObjectKeyString returns the stable namespace and name representation used by
@@ -249,25 +246,22 @@ func ObjectKeyString(key types.NamespacedName) string {
 	return key.String()
 }
 
+func parentGatewayKey(routeNamespace string, parent gatewayv1.ParentReference) (types.NamespacedName, bool) {
+	key := types.NamespacedName{
+		Namespace: string(ptr.Deref(parent.Namespace, gatewayv1.Namespace(routeNamespace))),
+		Name:      string(parent.Name),
+	}
+	return key, IsGatewayParentRef(parent) && key.Namespace != "" && key.Name != ""
+}
+
 // ParentGatewayKeys returns the distinct Gateway keys referenced by an
 // HTTPRoute, in deterministic order.
 func ParentGatewayKeys(route *gatewayv1.HTTPRoute) []string {
 	keys := make(map[string]struct{}, len(route.Spec.ParentRefs))
 	for _, parent := range route.Spec.ParentRefs {
-		if !IsGatewayParentRef(parent) || parent.Name == "" {
-			continue
+		if key, ok := parentGatewayKey(route.Namespace, parent); ok {
+			keys[ObjectKeyString(key)] = struct{}{}
 		}
-		namespace := route.Namespace
-		if parent.Namespace != nil {
-			namespace = string(*parent.Namespace)
-		}
-		if namespace == "" {
-			continue
-		}
-		keys[ObjectKeyString(types.NamespacedName{
-			Namespace: namespace,
-			Name:      string(parent.Name),
-		})] = struct{}{}
 	}
 	return sortedIndexKeys(keys)
 }
@@ -275,20 +269,12 @@ func ParentGatewayKeys(route *gatewayv1.HTTPRoute) []string {
 func statusParentGatewayKeys(config Config, route *gatewayv1.HTTPRoute) []string {
 	keys := make(map[string]struct{}, len(route.Status.Parents))
 	for _, parent := range route.Status.Parents {
-		if parent.ControllerName != config.ControllerName || !IsGatewayParentRef(parent.ParentRef) || parent.ParentRef.Name == "" {
+		if parent.ControllerName != config.ControllerName {
 			continue
 		}
-		namespace := route.Namespace
-		if parent.ParentRef.Namespace != nil {
-			namespace = string(*parent.ParentRef.Namespace)
+		if key, ok := parentGatewayKey(route.Namespace, parent.ParentRef); ok {
+			keys[ObjectKeyString(key)] = struct{}{}
 		}
-		if namespace == "" {
-			continue
-		}
-		keys[ObjectKeyString(types.NamespacedName{
-			Namespace: namespace,
-			Name:      string(parent.ParentRef.Name),
-		})] = struct{}{}
 	}
 	return sortedIndexKeys(keys)
 }

@@ -47,6 +47,12 @@ func TestUnprogrammableRoutesDoNotBindOrProvision(t *testing.T) {
 	missingBackend.Name, missingBackend.Weight = "missing", ptr.To(int32(5))
 	zeroBackend := *backend.DeepCopy()
 	zeroBackend.Weight = ptr.To(int32(0))
+	otherPort := *backend.DeepCopy()
+	otherPort.Port = ptr.To(gatewayv1.PortNumber(8080))
+	wrongGroup, wrongKind := backend, backend
+	wrongGroup.Group, wrongKind.Kind = ptr.To(gatewayv1.Group("example.test")), ptr.To(gatewayv1.Kind("Secret"))
+	filtered := *backend.DeepCopy()
+	filtered.Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier, RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{}}}
 	headers := []gatewayv1.HTTPRouteFilter{{
 		Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
 		RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
@@ -103,9 +109,19 @@ func TestUnprogrammableRoutesDoNotBindOrProvision(t *testing.T) {
 		{name: "omitted backend", message: "HTTP 500"},
 		{name: "empty backends", backends: []gatewayv1.HTTPBackendRef{}, message: "HTTP 500"},
 		{name: "multiple positive backend weights", backends: []gatewayv1.HTTPBackendRef{weightedBackend, secondBackend},
-			readyServices: []string{"backend", "second"}, message: "exactly one backendRef"},
+			readyServices: []string{"backend", "second"}, message: "must select the same Service port"},
+		{name: "same name in different namespaces", backends: []gatewayv1.HTTPBackendRef{backend, crossNamespaceBackend},
+			message: "must select the same Service port"},
+		{name: "same Service with different ports", backends: []gatewayv1.HTTPBackendRef{backend, otherPort},
+			message: "must select the same Service port"},
+		{name: "same name with a different group", backends: []gatewayv1.HTTPBackendRef{backend, wrongGroup},
+			message: "core Service", resolvedReason: gatewayv1.RouteReasonInvalidKind},
+		{name: "same name with a different kind", backends: []gatewayv1.HTTPBackendRef{backend, wrongKind},
+			message: "core Service", resolvedReason: gatewayv1.RouteReasonInvalidKind},
+		{name: "backend filter on a repeated reference", backends: []gatewayv1.HTTPBackendRef{backend, filtered},
+			message: "backendRef filters are not supported"},
 		{name: "weighted empty and invalid backend shares", backends: []gatewayv1.HTTPBackendRef{weightedBackend, secondBackend, missingBackend},
-			readyServices: []string{"backend"}, emptyServices: []string{"second"}, message: "exactly one backendRef"},
+			readyServices: []string{"backend"}, emptyServices: []string{"second"}, message: "must select the same Service port"},
 		{name: "all backend weights zero", backends: []gatewayv1.HTTPBackendRef{zeroBackend},
 			readyServices: []string{"backend"}, message: "positive weight"},
 		{name: "missing Service", backends: []gatewayv1.HTTPBackendRef{backend}, message: "not found", resolvedReason: gatewayv1.RouteReasonBackendNotFound},

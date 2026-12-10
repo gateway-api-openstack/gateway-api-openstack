@@ -82,7 +82,7 @@ func evaluateGatewayListeners(input model.Input) gatewayListenerEvaluation {
 				Message: "only plain HTTP listeners can be programmed",
 			})
 		}
-		if len(diagnostics) != 0 {
+		if !listener.CanProgramHTTP() {
 			evaluation.diagnostics[listener.Name] = diagnostics
 			continue
 		}
@@ -119,24 +119,4 @@ func validateGatewayFields(gateway *gatewayv1.Gateway) error {
 		return fmt.Errorf("at least one HTTP listener is required")
 	}
 	return nil
-}
-
-func listenerAllowsHTTPRoute(listener gatewayv1.Listener) bool {
-	if listener.AllowedRoutes == nil || len(listener.AllowedRoutes.Kinds) == 0 {
-		return true
-	}
-	for _, kind := range listener.AllowedRoutes.Kinds {
-		if isHTTPRouteGroupKind(kind) {
-			return true
-		}
-	}
-	return false
-}
-
-func isHTTPRouteGroupKind(routeKind gatewayv1.RouteGroupKind) bool {
-	group := gatewayv1.Group(gatewayv1.GroupName)
-	if routeKind.Group != nil {
-		group = *routeKind.Group
-	}
-	return group == gatewayv1.Group(gatewayv1.GroupName) && routeKind.Kind == gatewayv1.Kind("HTTPRoute")
 }
