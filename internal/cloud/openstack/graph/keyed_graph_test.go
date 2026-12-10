@@ -56,7 +56,8 @@ func TestKeyedGraphPreservesUnchangedListenersAndRules(t *testing.T) {
 	listenerID := server.find("listeners", func(item map[string]any) bool { return item["protocol_port"] == float64(80) })
 	poolID := server.findKey("pools", "rule/0")
 	memberID := server.find("members", func(item map[string]any) bool { return item["pool_id"] == poolID })
-	if listenerID == "" || poolID == "" || memberID == "" {
+	headerID := server.find("rules", func(item map[string]any) bool { return item["key"] == "x-stage" })
+	if listenerID == "" || poolID == "" || memberID == "" || headerID == "" {
 		t.Fatalf("missing initial resources: %v", before)
 	}
 	// Keep one host alternative and change its predicate while retaining its slot.
@@ -64,13 +65,16 @@ func TestKeyedGraphPreservesUnchangedListenersAndRules(t *testing.T) {
 	spec.Routes[0].Spec.Rules = spec.Routes[0].Spec.Rules[:1]
 	spec.Routes[0].Spec.Rules[0].Matches = spec.Routes[0].Spec.Rules[0].Matches[:1]
 	spec.Routes[0].Spec.Rules[0].Matches[0].Hostname = "new.example.test"
-	spec.Routes[0].Spec.Rules[0].Matches[0].Headers = []cloud.HeaderMatch{{Name: "x-stage", Value: "green"}}
+	spec.Routes[0].Spec.Rules[0].Matches[0].Headers = []cloud.HeaderMatch{{Name: "x-stage", Value: "green canary"}}
 	convergeKeyedGraph(t, server, spec)
 	if len(server.items["listeners"]) != 1 || server.items["listeners"][listenerID] == nil || len(server.items["pools"]) != 1 || server.items["pools"][poolID] == nil || server.items["members"][memberID] == nil {
 		t.Fatalf("survivor identity changed: before=%v after=%v", before, server.ids())
 	}
 	if len(server.items["l7policies"]) != 1 || len(server.items["rules"]) != 3 {
 		t.Fatalf("obsolete match resources remain: %v", server.ids())
+	}
+	if got := server.items["rules"][headerID]; got["value"] != "^green[ ]canary$" || got["compare_type"] != "REGEX" {
+		t.Fatalf("surviving header %s has value %v and comparison %v", headerID, got["value"], got["compare_type"])
 	}
 	for range 3 {
 		convergeKeyedGraph(t, server, spec)
