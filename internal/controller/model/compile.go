@@ -113,16 +113,12 @@ func compileListeners(input Input) []Listener {
 				compiled.Diagnostics = append(compiled.Diagnostics, *diagnostic)
 			}
 		}
-		if listener.AllowedRoutes != nil {
-			for _, kind := range listener.AllowedRoutes.Kinds {
-				if kind.Kind != "HTTPRoute" || kind.Group != nil && *kind.Group != gatewayv1.GroupName {
-					compiled.Diagnostics = append(compiled.Diagnostics, Diagnostic{
-						Condition: string(gatewayv1.ListenerConditionResolvedRefs), Reason: string(gatewayv1.ListenerReasonInvalidRouteKinds),
-						Message: "listener allowedRoutes includes a kind not supported by the HTTP compiler",
-					})
-					break
-				}
-			}
+		if permitsHTTP, unknown := HTTPRouteKinds(listener.AllowedRoutes); unknown {
+			compiled.mixedRouteKinds = permitsHTTP
+			compiled.Diagnostics = append(compiled.Diagnostics, Diagnostic{
+				Condition: string(gatewayv1.ListenerConditionResolvedRefs), Reason: string(gatewayv1.ListenerReasonInvalidRouteKinds),
+				Message: "Listener allowedRoutes includes an unsupported Route kind",
+			})
 		}
 		result = append(result, compiled)
 	}
@@ -268,15 +264,16 @@ func populateListener(listener *Listener, routes []Route) {
 		listener.AttachedRoutes++
 		slices.Sort(hostnames)
 		hostnames = slices.Compact(hostnames)
-		for _, hostname := range hostnames {
-			routeHostname := mostSpecificRouteHostname(hostname, route.Hostnames)
-			for _, rule := range route.Rules {
+		for _, rule := range route.Rules {
+			redirect := rule.redirectTarget(listener)
+			for _, hostname := range hostnames {
+				routeHostname := mostSpecificRouteHostname(hostname, route.Hostnames)
 				// Keep unsupported actions in the logical order. Their diagnostics
 				// must block lowering before a broader match can take their place.
 				for _, match := range rule.Matches {
 					listener.Rules = append(listener.Rules, RouteMatch{
 						Route: route.Source, RuleIndex: rule.Index, MatchIndex: match.Index,
-						Hostname: hostname, RouteHostname: routeHostname, Match: match,
+						Hostname: hostname, RouteHostname: routeHostname, Match: match, Redirect: redirect,
 					})
 				}
 			}

@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -49,9 +48,8 @@ type RouteMapping struct {
 // RuleMapping connects physical matches to a Service group or a redirect.
 // Member selection is performed separately using the Gateway's frozen mode.
 type RuleMapping struct {
-	Spec     cloud.RouteRuleSpec
-	Backend  *BackendGroup
-	redirect *Redirect
+	Spec    cloud.RouteRuleSpec
+	Backend *BackendGroup
 }
 
 type forwardingRuleKey struct {
@@ -83,7 +81,7 @@ func LowerHTTPRouting(logical Gateway) (HTTPRouting, error) {
 	physical := make(map[cloud.ListenerKey][]RouteMatch)
 	eligible := make(map[gatewayv1.SectionName]bool)
 	for _, listener := range logical.Listeners {
-		if len(listener.Diagnostics) != 0 || listener.Protocol != gatewayv1.HTTPProtocolType || listener.TLS != nil {
+		if !listener.CanProgramHTTP() {
 			continue
 		}
 		eligible[listener.Name] = true
@@ -136,20 +134,13 @@ func LowerHTTPRouting(logical Gateway) (HTTPRouting, error) {
 				return HTTPRouting{}, fmt.Errorf("listener %s refers to an unlowered HTTPRoute rule", key)
 			}
 			hostIndex, _ := slices.BinarySearch(hostnames[forwardingMatchKey{forwardingRuleKey: rule, match: match.MatchIndex}], match.Hostname)
-			lowered := cloud.RouteMatchSpec{
-				Listener: key, MatchIndex: match.MatchIndex, HostIndex: hostIndex, Priority: priority,
-				Hostname: match.Hostname, PathType: cloud.PathMatchType(match.Match.PathType), PathValue: match.Match.PathValue,
-			}
-			for _, header := range match.Match.Headers {
-				lowered.Headers = append(lowered.Headers, cloud.HeaderMatch{Name: header.Name, Value: header.Value})
-			}
 			forwarding := &result.Routes[position.route].Rules[position.rule]
-			if forwarding.redirect != nil {
-				redirect, err := lowerFixedHostnameRedirect(forwarding.redirect, key)
-				if err != nil {
-					return HTTPRouting{}, err
-				}
-				lowered.Redirect = redirect
+			lowered, err := lowerHTTPMatch(match, key, forwarding.Backend == nil)
+			if err != nil {
+				return HTTPRouting{}, err
+			}
+			lowered.HostIndex, lowered.Priority = hostIndex, priority
+			if lowered.Redirect != nil {
 				hasRedirect = true
 			} else {
 				hasForwarding = true
@@ -157,10 +148,55 @@ func LowerHTTPRouting(logical Gateway) (HTTPRouting, error) {
 			if hasForwarding && hasRedirect {
 				return HTTPRouting{}, unsupported("forwarding and redirect actions on one listener require ordered actions in Octavia", ScopeRoute)
 			}
-			if _, err := cloud.ExpandHTTPMatch(lowered); err != nil {
-				return HTTPRouting{}, unsupported(err.Error(), ScopeRule)
-			}
 			forwarding.Spec.Matches = append(forwarding.Spec.Matches, lowered)
+		}
+	}
+	return result, nil
+}
+
+// ValidateHTTPRouteMatches checks a candidate's predicates and redirect targets
+// on its actual listeners before it can reserve a Gateway. Backend resolution
+// is independent: a missing Service can recover without changing the match.
+func ValidateHTTPRouteMatches(route Route, listeners []Listener) error {
+	for _, listener := range listeners {
+		if !listener.CanProgramHTTP() {
+			continue
+		}
+		key := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: int(listener.Port)}
+		for _, match := range listener.Rules {
+			if match.Route.Namespace != route.Source.Namespace || match.Route.Name != route.Source.Name || match.Route.UID != route.Source.UID {
+				continue
+			}
+			rule := route.Rules[match.RuleIndex]
+			if rule.Action.Type == ActionRedirect {
+				if err := validateRedirectRule(rule); err != nil {
+					return err
+				}
+			}
+			if _, err := lowerHTTPMatch(match, key, rule.Action.Type == ActionRedirect); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func lowerHTTPMatch(match RouteMatch, key cloud.ListenerKey, redirect bool) (cloud.RouteMatchSpec, error) {
+	result := cloud.RouteMatchSpec{
+		Listener: key, MatchIndex: match.MatchIndex, Hostname: match.Hostname,
+		PathType: cloud.PathMatchType(match.Match.PathType), PathValue: match.Match.PathValue,
+	}
+	for _, header := range match.Match.Headers {
+		result.Headers = append(result.Headers, cloud.HeaderMatch{Name: header.Name, Value: header.Value})
+	}
+	if _, err := cloud.ExpandHTTPMatch(result); err != nil {
+		return cloud.RouteMatchSpec{}, unsupported(err.Error(), ScopeRule)
+	}
+	if redirect {
+		var err error
+		result.Redirect, err = lowerFixedHostnameRedirect(match.Redirect)
+		if err != nil {
+			return cloud.RouteMatchSpec{}, err
 		}
 	}
 	return result, nil
@@ -172,11 +208,7 @@ func lowerHTTPRule(rule Rule) (RuleMapping, error) {
 	}
 	result := RuleMapping{Spec: cloud.RouteRuleSpec{Index: rule.Index}}
 	if rule.Action.Type == ActionRedirect {
-		if len(rule.Filters) != 1 || rule.Filters[0].Type != gatewayv1.HTTPRouteFilterRequestRedirect || rule.Filters[0].Redirect == nil || len(rule.Backends) != 0 {
-			return RuleMapping{}, unsupported("redirect rules require one redirect filter and no backends", ScopeRule)
-		}
-		result.redirect = rule.Filters[0].Redirect
-		return result, nil
+		return result, validateRedirectRule(rule)
 	}
 	backend, err := forwardingBackend(rule)
 	if err != nil {
@@ -186,31 +218,30 @@ func lowerHTTPRule(rule Rule) (RuleMapping, error) {
 	return result, nil
 }
 
+func validateRedirectRule(rule Rule) error {
+	if RedirectAction(rule.Filters) == nil || len(rule.Backends) != 0 {
+		return unsupported("redirect rules require a request redirect and no backends", ScopeRule)
+	}
+	return nil
+}
+
 // lowerFixedHostnameRedirect preserves the path and query through Octavia's
 // redirect prefix. Omitted scheme and port come from the accepting listener,
 // never the request Host header or the controller's management endpoint.
-func lowerFixedHostnameRedirect(redirect *Redirect, listener cloud.ListenerKey) (*cloud.HTTPRedirect, error) {
-	if redirect == nil || redirect.Hostname == nil {
+func lowerFixedHostnameRedirect(target *RedirectTarget) (*cloud.HTTPRedirect, error) {
+	if target == nil || target.Hostname == nil {
 		return nil, unsupported("RequestRedirect without hostname requires request-hostname preservation in Octavia", ScopeRule)
 	}
-	if redirect.Scheme != nil || redirect.Port != nil || redirect.Path != nil {
-		return nil, unsupported("redirect scheme, port, and path replacement are outside the Core HTTP profile", ScopeRule)
-	}
-	if listener.Protocol != cloud.HTTPProtocol || listener.Port < 1 || listener.Port > 65535 {
-		return nil, unsupported("fixed-hostname redirects require a valid HTTP listener", ScopeRule)
-	}
-	hostname := strings.ToLower(string(*redirect.Hostname))
+	hostname := strings.ToLower(string(*target.Hostname))
 	if len(validation.IsDNS1123Subdomain(hostname)) != 0 || net.ParseIP(hostname) != nil {
 		return nil, unsupported("redirect hostname must be a precise DNS hostname", ScopeRule)
 	}
-	if redirect.StatusCode != http.StatusMovedPermanently && redirect.StatusCode != http.StatusFound {
-		return nil, unsupported("redirect status code is outside the Core HTTP profile", ScopeRule)
+	defaultPort := target.Scheme == "http" && target.Port == 80 || target.Scheme == "https" && target.Port == 443
+	if !defaultPort {
+		hostname = net.JoinHostPort(hostname, strconv.Itoa(int(target.Port)))
 	}
-	if listener.Port != 80 {
-		hostname = net.JoinHostPort(hostname, strconv.Itoa(listener.Port))
-	}
-	prefix := (&url.URL{Scheme: "http", Host: hostname}).String()
-	result := &cloud.HTTPRedirect{Prefix: prefix, StatusCode: redirect.StatusCode}
+	prefix := (&url.URL{Scheme: target.Scheme, Host: hostname}).String()
+	result := &cloud.HTTPRedirect{Prefix: prefix, StatusCode: target.StatusCode}
 	if err := result.Validate(); err != nil {
 		return nil, unsupported(err.Error(), ScopeRule)
 	}
@@ -245,13 +276,20 @@ func forwardingBackend(rule Rule) (BackendGroup, error) {
 		if backend.Weight == 0 {
 			continue
 		}
-		if selected != nil || backend.Weight < 0 {
-			return BackendGroup{}, unsupported("forwarding requires exactly one backend with positive weight", ScopeRule)
+		if backend.Weight < 0 {
+			return BackendGroup{}, unsupported("backendRef weight must not be negative", ScopeRule)
 		}
 		if backend.Diagnostic != nil {
 			return BackendGroup{}, backend.Diagnostic
 		}
-		selected = backend
+		if backend.Authorization != BackendAuthorizationAllowed || backend.State != BackendResolved || backend.Port == nil {
+			return BackendGroup{}, unsupported("forwarding requires an authorized and resolved Service port", ScopeRule)
+		}
+		if selected == nil {
+			selected = backend
+		} else if selected.Service != backend.Service || selected.Port.Port != backend.Port.Port {
+			return BackendGroup{}, unsupported("positive-weight backendRefs must select the same Service port", ScopeRule)
+		}
 	}
 	switch rule.Action.Type {
 	case ActionForward:
@@ -263,11 +301,7 @@ func forwardingBackend(rule Rule) (BackendGroup, error) {
 	if selected == nil {
 		return BackendGroup{}, unsupported("forwarding requires one backend with positive weight", ScopeRule)
 	}
-	backend := *selected
-	if backend.Authorization != BackendAuthorizationAllowed || backend.State != BackendResolved || backend.Port == nil {
-		return BackendGroup{}, unsupported("forwarding requires an authorized and resolved Service port", ScopeRule)
-	}
-	return backend, nil
+	return *selected, nil
 }
 
 func sameForwardingMatch(a, b RouteMatch) bool {

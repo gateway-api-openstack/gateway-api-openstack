@@ -16,11 +16,7 @@ limitations under the License.
 
 package model
 
-import (
-	"net/http"
-
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-)
+import "net/http"
 
 // ActionType identifies the logical outcome after a rule matches.
 type ActionType string
@@ -44,29 +40,28 @@ type Action struct {
 }
 
 func compileAction(rule Rule) (Action, *Diagnostic) {
-	for _, filter := range rule.Filters {
-		if filter.Type == gatewayv1.HTTPRouteFilterRequestRedirect {
-			return Action{Type: ActionRedirect}, nil
-		}
-	}
-	if len(rule.Backends) == 0 {
-		return Action{Type: ActionResponse, StatusCode: http.StatusInternalServerError}, nil
+	if RedirectAction(rule.Filters) != nil {
+		return Action{Type: ActionRedirect}, nil
 	}
 	var hasWeight, hasResolvedBackend bool
 	for _, backend := range rule.Backends {
-		if backend.Weight <= 0 {
-			continue
+		if backend.Weight < 0 {
+			return Action{}, unsupported("backendRef weight must not be negative", ScopeRule)
 		}
-		hasWeight = true
 		hasResolvedBackend = hasResolvedBackend || backend.State == BackendResolved
+		if backend.Weight > 0 {
+			hasWeight = true
+		}
 	}
-	if !hasWeight {
-		return Action{}, unsupported("backendRefs with only zero weights are not implemented", ScopeRule)
+	if !hasWeight && hasResolvedBackend {
+		return Action{Type: ActionResponse, StatusCode: http.StatusServiceUnavailable}, nil
 	}
-	if !hasResolvedBackend {
-		return Action{Type: ActionResponse, StatusCode: http.StatusInternalServerError}, nil
+	for _, backend := range rule.Backends {
+		if backend.Weight > 0 && backend.State == BackendResolved {
+			return Action{Type: ActionForward}, nil
+		}
 	}
-	return Action{Type: ActionForward}, nil
+	return Action{Type: ActionResponse, StatusCode: http.StatusInternalServerError}, nil
 }
 
 // ResponseStatusCode returns the required response if this backend is selected.
