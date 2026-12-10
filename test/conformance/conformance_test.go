@@ -21,6 +21,7 @@ package conformance
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -38,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientset "k8s.io/client-go/kubernetes"
@@ -52,6 +54,7 @@ import (
 	confv1 "sigs.k8s.io/gateway-api/conformance/apis/v1"
 	"sigs.k8s.io/gateway-api/conformance/tests"
 	"sigs.k8s.io/gateway-api/conformance/utils/suite"
+	"sigs.k8s.io/gateway-api/pkg/features"
 	"sigs.k8s.io/yaml"
 )
 
@@ -64,6 +67,11 @@ func TestConformance(t *testing.T) {
 	config, err := loadConfig(os.Getenv(configEnvironment))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if config.Mode == profileMode {
+		if err := validateProfileTestFlags(flag.Lookup("test.run").Value.String(), flag.Lookup("test.skip").Value.String()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(config.ArtifactsDirectory), 0o700); err != nil {
 		t.Fatal(err)
@@ -173,7 +181,67 @@ func TestConformance(t *testing.T) {
 		if !record.ReportConsistent {
 			t.Error("upstream report differs from the completed Go test outcome; retain both artifacts and do not publish a conformance claim")
 		}
+		if config.Mode == profileMode {
+			if err := validateProfileCoverage(report, record.AdvertisedFeatures, tests.ConformanceTests); err != nil {
+				t.Error(err)
+			}
+		}
 	}
+}
+
+// testing.T.Run returns true for subtests omitted by a Go test filter. The
+// upstream suite would record them as successful without executing the test.
+func validateProfileTestFlags(run, skip string) error {
+	if strings.Contains(run, "/") || skip != "" {
+		return fmt.Errorf("remove Go subtest selections and -skip to run the complete profile")
+	}
+	return nil
+}
+
+// Upstream reports unsupported tests outside the pass/fail totals. Compare the
+// pass counts with the tests required by the features observed at preflight.
+func validateProfileCoverage(report *confv1.ConformanceReport, advertised []gatewayv1.SupportedFeature, inventory []suite.ConformanceTest) error {
+	profile := suite.GatewayHTTPConformanceProfile
+	if len(report.ProfileReports) != 1 || report.ProfileReports[0].Name != string(profile.Name) {
+		return fmt.Errorf("expected one %s profile in the upstream report", profile.Name)
+	}
+	declared := declaredFeatures(advertised)
+	wantFeatures := declared.Intersection(profile.ExtendedFeatures)
+	uncovered := wantFeatures.Clone()
+	var wantCore, wantExtended int
+	for _, test := range inventory {
+		switch {
+		case profile.CoreFeatures.HasAll(test.Features...):
+			wantCore++
+		case declared.HasAll(test.Features...):
+			wantExtended++
+			uncovered.Delete(test.Features...)
+		}
+	}
+	if uncovered.Len() > 0 {
+		return fmt.Errorf("no applicable %s test covers declared Extended features %v", profile.Name, sets.List(uncovered))
+	}
+	result := report.ProfileReports[0]
+	if wantCore == 0 || result.Core.Result != confv1.Success || int(result.Core.Passed) != wantCore {
+		return fmt.Errorf("%s Core result %q: passed %d of %d required tests", profile.Name, result.Core.Result, result.Core.Passed, wantCore)
+	}
+	if result.Extended == nil {
+		if wantFeatures.Len() > 0 {
+			return fmt.Errorf("%s report lacks results for declared Extended features %v", profile.Name, sets.List(wantFeatures))
+		}
+		return nil
+	}
+	gotFeatures := sets.New[features.FeatureName]()
+	for _, feature := range result.Extended.SupportedFeatures {
+		gotFeatures.Insert(features.FeatureName(feature))
+	}
+	if !gotFeatures.Equal(wantFeatures) {
+		return fmt.Errorf("%s Extended features differ from the GatewayClass declaration", profile.Name)
+	}
+	if result.Extended.Result != confv1.Success || int(result.Extended.Passed) != wantExtended {
+		return fmt.Errorf("%s Extended result %q: passed %d of %d required tests", profile.Name, result.Extended.Result, result.Extended.Passed, wantExtended)
+	}
+	return nil
 }
 
 type runRecord struct {

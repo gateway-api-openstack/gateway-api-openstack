@@ -121,10 +121,7 @@ func validateDeclaredFeatures(config Config, gatewayClass *gatewayv1.GatewayClas
 	if config.Mode == diagnosticMode {
 		return nil
 	}
-	declared := sets.New[features.FeatureName]()
-	for _, feature := range gatewayClass.Status.SupportedFeatures {
-		declared.Insert(features.FeatureName(feature.Name))
-	}
+	declared := declaredFeatures(gatewayClass.Status.SupportedFeatures)
 	profile := suite.GatewayHTTPConformanceProfile
 	if !declared.IsSuperset(profile.CoreFeatures) {
 		return fmt.Errorf("profile mode requires the complete Core feature declaration in GatewayClass status; use diagnostic mode for implementation gaps")
@@ -133,4 +130,12 @@ func validateDeclaredFeatures(config Config, gatewayClass *gatewayv1.GatewayClas
 		return fmt.Errorf("this runner supports only GATEWAY-HTTP features")
 	}
 	return nil
+}
+
+func declaredFeatures(advertised []gatewayv1.SupportedFeature) sets.Set[features.FeatureName] {
+	declared := sets.New[features.FeatureName]()
+	for _, feature := range advertised {
+		declared.Insert(features.FeatureName(feature.Name))
+	}
+	return declared
 }
