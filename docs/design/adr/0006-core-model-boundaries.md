@@ -9,7 +9,7 @@ Owner: `jihyun-huh`
 The repository owner approved these scoped directions after reviewing other Gateway API implementations.
 This records project approval, not independent review, implemented support, or conformance evidence.
 [ADR 0005](0005-core-resource-mapping.md) retains the unresolved physical mappings and their verification gates.
-[ADR 0007](0007-direct-endpoint-members.md) subsequently permits an explicit Endpoint mode implementation while network verification remains pending.
+[ADR 0007](0007-direct-endpoint-members.md) defines the opt-in IPv4 Endpoint mode.
 
 ## Context
 
@@ -23,7 +23,7 @@ These boundaries can be decided before selecting every Octavia mapping or certif
 
 Keep the NodePort contract from [ADR 0002](0002-class-configuration.md).
 Develop direct endpoint forwarding first for a documented network environment whose CNI, routing, security, and address families permit traffic in both directions between Amphora and the endpoints.
-The exact initial environment remains to be selected and verified.
+The [compatibility record](../../providers/compatibility.md#evidence-matrix) identifies the paths verified in development.
 A member creation response does not establish that capability.
 
 Resolve the required ClusterIP, headless, and manually managed EndpointSlice inputs without changing user Services.

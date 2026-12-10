@@ -8,10 +8,8 @@ Owner: `jihyun-huh`
 
 ## Context
 
-The repository owner approved the recommended HTTP response, backend selection, and certificate ownership directions from ADR 0005.
-This records approval to develop those directions without repeating the same design questions.
-It does not establish an upstream API, enable an unavailable capability, or provide conformance evidence.
-The [feasibility assessment](../conformance-feasibility.md) records the external dependencies.
+This decision settles three ownership and mapping questions left open by [ADR 0005](0005-core-resource-mapping.md#octavia-api-dependencies).
+It covers development of HTTP response actions, backend selection, and certificate publication when their dependencies are available.
 
 ## Decision
 
@@ -47,33 +45,54 @@ This project follows the specification's recommended HTTP 503 for the empty Serv
 Only the first group contributes usable member addresses, so redistributing weight across those addresses loses the other outcomes.
 Improving integer rounding cannot correct that loss.
 
-Backend selection must preserve each group's outcome independently of member count and health.
-Implement that contract when an Octavia primitive can represent both forwarding and error shares.
-This does not select a weighted-pool API as the only possible representation.
-Keep the logical groups and reject unrepresentable input before binding or cloud mutation.
-Do not introduce an unused allocator or choose a precision allowance to bypass missing response behavior.
+Member health can change in Octavia without a Kubernetes event.
+A candidate mapping must preserve each group's share through changes in health and membership, including when two Services share an endpoint.
+Gateway API permits [limited precision in the weight ratio](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/shared_types.go#L315).
+Document the precision separately from the sampling tolerance in traffic tests.
+
+When all weights are zero, the rule still occupies its match position and sends no traffic to any Service.
+If any reference resolves, use HTTP 503 because there is no eligible target.
+Gateway API specifies zero forwarding for these entries and leaves the response code open.
+If every reference is invalid, or there are no backends and no filter that generates a response, use HTTP 500.
+These outcomes need an ordered response action before the writer can program them.
+The controller keeps the logical groups and rejects unrepresentable input before binding or cloud mutation.
+The OpenStack API for selecting among these outcomes remains open.
 
 ### Certificate publication
 
-Keep Kubernetes TLS Secrets as the certificate source and pursue structured ownership within the PKCS12 payload before a Barbican server extension.
-One Gateway owns each certificate revision, identified by the source Secret UID and validated certificate-chain revision as described in ADR 0005.
-The encoded marker must carry the complete ownership tuple and a format version.
-Its verification must reject missing, malformed, duplicate, or conflicting markers.
-A locator name or certificate digest alone does not establish ownership.
+Kubernetes TLS Secrets are the default source.
+An [Octavia listener](https://github.com/openstack/octavia/blob/19.0.0/octavia/api/v2/types/listener.py) takes key manager references for its default and SNI certificates.
+The planned writer publishes an owned [PKCS12 Secret](https://github.com/openstack/octavia/blob/19.0.0/releasenotes/notes/Support-PKCS12-certificate-objects-1c6e896be9d35977.yaml) to Barbican for each revision it needs.
+One Gateway owns the revision and can share it across its own listeners.
 
-Use a maintained Go codec that exposes the required bag attributes during both encoding and decoding.
-Bound payload size, decoding work, and KDF iterations before parsing candidates from the cloud.
-The current codec assessment is a publication dependency, not permission to copy the format experiment into the controller.
-If that codec path cannot satisfy these requirements, reconsider atomic initial metadata in Barbican with a separate implementation proposal.
+Identify a revision by the source Secret UID and a digest of its ordered certificate chain after validating the matching private key.
+Encode a versioned ownership marker in the PKCS12 bag attributes with the project, cluster, controller, Gateway namespace, name and UID, resource role, and revision identity.
+On recovery, read every page within the authenticated project, use the exact locator name to narrow candidates, and verify the complete marker in each payload before mutation.
+A name, creator, ACL, or digest alone cannot establish ownership.
+Missing or conflicting ownership, duplicate candidates and payload read failures must stop deletion and retain the finalizer.
 
-Persist the revision intent before creating the cloud Secret.
-An uncertain create result enters discovery rather than another POST.
+Local experiments recovered a synthetic ownership attribute and a usable certificate and key from the same bundle using [Octavia's PKCS12 consumer](https://github.com/openstack/octavia/blob/19.0.0/octavia/certificates/common/pkcs12.py) and a Go decoder.
+The reviewed [Go codec at v0.8.0](https://github.com/SSLMate/go-pkcs12/blob/v0.8.0/pkcs12.go) does not expose this round trip through its normal certificate-and-key API.
+A maintained codec must preserve duplicate attributes for validation, reject malformed markers, and bound payload size, chain and attribute counts, and [KDF work](https://github.com/SSLMate/go-pkcs12/blob/v0.8.0/crypto.go) before accepting untrusted candidates.
+
+Barbican currently exposes separate operations for [Secret creation](https://docs.openstack.org/barbican/latest/api/reference/secrets.html) and [user metadata](https://docs.openstack.org/barbican/latest/api/reference/secret_metadata.html).
+Losing the create response can leave a Secret with no ownership metadata or locally recorded ID.
+If ownership in the payload proves insufficient, reconsider atomic initial metadata under the [Barbican metadata design](https://specs.openstack.org/openstack/barbican-specs/specs/mitaka/add-user-metadata.html#rest-api-impact).
+The payload approach does not require a Barbican server change.
+
+Persist the revision intent before creating the cloud Secret and discover candidates after an uncertain response.
 The marker makes a discovered resource verifiable but does not make POST idempotent.
-When the controller cannot distinguish a request that was never sent from one that may still complete, keep the attempt pending for recovery rather than guessing that another creation is safe.
-Retain the existing finalizer and ownership checks throughout publication, rotation, reference revocation, and cleanup.
+If a prior request may still complete, keep the attempt pending.
+During rotation, publish the new immutable payload, switch the listener references, and observe the new configuration before retiring an old revision.
+Keep an old revision recorded while any listener still uses it, including across a restart.
+Revoking a grant must stop use of that Secret even if traffic would be interrupted.
+Retain the Gateway finalizer until every owned revision is confirmed absent.
+Do not set automatic expiration on managed Barbican Secrets, since cleanup relies on being able to discover them.
 
-The physical HTTPS mapping must also preserve each logical listener's hostname-to-certificate association.
-PKCS12 publication alone does not establish SNI selection when certificate SANs overlap.
+The [Amphora driver](https://github.com/openstack/octavia/blob/19.0.0/octavia/amphorae/drivers/haproxy/rest_api_driver.py#L430) writes certificate paths to the [HAProxy certificate list](https://docs.haproxy.org/3.0/configuration.html#5.1-crt-list) without hostname filters.
+Two listeners with exact and wildcard names on one port served the same default certificate when their certificates had overlapping SANs, even after swapping the default and SNI references.
+Both served HTTP traffic, so the handshake tests compared certificate fingerprints to detect the mismatch.
+Verify hostname selection, rotation, and removal against that case before enabling shared-port HTTPS.
 
 ## Implementation and verification
 

@@ -4,7 +4,7 @@ Status: Accepted for development
 
 Date: 2026-11-10
 
-The repository owner requested local implementation of direct endpoint forwarding, with network verification deferred until a suitable development environment is available.
+The repository owner approved local implementation of direct endpoint forwarding before live network verification.
 This decision extends ADR 0002 and the forwarding direction in ADR 0006.
 It does not establish a supported cloud environment or authorize network changes.
 
@@ -23,8 +23,7 @@ The initial Endpoint mode uses IPv4 addresses reachable from the selected existi
 The member address need not belong to that subnet's CIDR.
 Require IPv4 VIP and member subnets and retain the existing project and Amphora capability checks.
 The operator must establish forward routing, return routing, port security, and network policy before using this mode in a cloud.
-No specific CNI or deployment is verified by this implementation.
-Unknown connectivity remains unknown in diagnostics, and the compatibility documentation must not list this mode as verified until live tests pass.
+Read-only diagnostics cannot establish backend reachability.
 
 Resolve ClusterIP, headless, and NodePort Services through their selected Service port and EndpointSlices.
 Use the Service namespace and service-name label, including manually managed slices without owner references.
