@@ -83,41 +83,50 @@ func validateRouteStructure(route *gatewayv1.HTTPRoute) error {
 		if isRedirectRule(rule) {
 			continue
 		}
-		for _, ref := range rule.BackendRefs {
-			if len(ref.Filters) != 0 {
-				return newRouteBuildError(routeErrorUnsupported, "backendRef filters are not supported")
-			}
-		}
-		backend := forwardingReference(rule)
-		if backend == nil {
-			return newRouteBuildError(routeErrorUnsupported, "exactly one backendRef must have positive weight")
-		}
-		if _, supported := model.BackendServiceReference(route.Namespace, backend.BackendObjectReference); !supported {
-			return newRouteBuildError(routeErrorInvalidKind, "backendRef must refer to a core Service")
-		}
-		if backend.Port == nil {
-			return newRouteBuildError(routeErrorUnsupported, "backendRef port is required")
+		if _, err := forwardingService(route.Namespace, rule); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// forwardingReference selects the sole traffic-bearing reference. Every
-// declared reference still contributes to ResolvedRefs and its watches.
-func forwardingReference(rule gatewayv1.HTTPRouteRule) *gatewayv1.HTTPBackendRef {
-	var selected *gatewayv1.HTTPBackendRef
-	for i := range rule.BackendRefs {
-		ref := &rule.BackendRefs[i]
+type servicePortRef struct {
+	service types.NamespacedName
+	port    gatewayv1.PortNumber
+}
+
+// Multiple references can share a pool when every positive weight selects
+// the same Service port. Zero-weight references still contribute to status.
+func forwardingService(namespace string, rule gatewayv1.HTTPRouteRule) (servicePortRef, error) {
+	var selected servicePortRef
+	for _, ref := range rule.BackendRefs {
+		if len(ref.Filters) != 0 {
+			return servicePortRef{}, newRouteBuildError(routeErrorUnsupported, "backendRef filters are not supported")
+		}
 		weight := ptr.Deref(ref.Weight, 1)
 		if weight == 0 {
 			continue
 		}
-		if weight < 0 || selected != nil {
-			return nil
+		if weight < 0 {
+			return servicePortRef{}, newRouteBuildError(routeErrorUnsupported, "backendRef weight must not be negative")
 		}
-		selected = ref
+		service, supported := model.BackendServiceReference(namespace, ref.BackendObjectReference)
+		if !supported {
+			return servicePortRef{}, newRouteBuildError(routeErrorInvalidKind, "backendRef must refer to a core Service")
+		}
+		if ref.Port == nil || *ref.Port <= 0 {
+			return servicePortRef{}, newRouteBuildError(routeErrorUnsupported, "backendRef port is required")
+		}
+		target := servicePortRef{service: service, port: *ref.Port}
+		if selected.port != 0 && selected != target {
+			return servicePortRef{}, newRouteBuildError(routeErrorUnsupported, "positive-weight backendRefs must select the same Service port")
+		}
+		selected = target
 	}
-	return selected
+	if selected.port == 0 {
+		return servicePortRef{}, newRouteBuildError(routeErrorUnsupported, "at least one backendRef must have positive weight")
+	}
+	return selected, nil
 }
 
 func (r *Reconciler) buildRouteModelWithReader(
@@ -279,8 +288,11 @@ func validateRouteBackendInputs(route *gatewayv1.HTTPRoute, mode cloud.MemberMod
 		if isRedirectRule(rule) {
 			continue
 		}
-		reference := forwardingReference(rule).BackendObjectReference
-		key, _ := model.BackendServiceReference(route.Namespace, reference)
+		backend, err := forwardingService(route.Namespace, rule)
+		if err != nil {
+			return err
+		}
+		key := backend.service
 		if !model.BackendReferenceAllowed(route.Namespace, key, inputs.input.ReferenceGrants) {
 			return newRouteBuildError(routeErrorRefNotPermitted, "backend Service %s is not permitted by a ReferenceGrant", key)
 		}
@@ -288,7 +300,7 @@ func validateRouteBackendInputs(route *gatewayv1.HTTPRoute, mode cloud.MemberMod
 		if service == nil {
 			return fmt.Errorf("get backend Service: %w", apierrors.NewNotFound(corev1.Resource("services"), key.Name))
 		}
-		if err := validateBackendServicePort(service, *reference.Port, mode); err != nil {
+		if err := validateBackendServicePort(service, backend.port, mode); err != nil {
 			return err
 		}
 	}

@@ -61,22 +61,24 @@ func (r *Reconciler) collectListenerInputs(ctx context.Context, gateway *gateway
 	grants := make(map[string][]gatewayv1.ReferenceGrant)
 	input.Certificates = make(map[string]*model.CertificateObservation)
 	for _, reference := range references {
+		// A cross-namespace reference without permission takes precedence over an unsupported kind.
+		namespace := string(ptr.Deref(reference.Namespace, gatewayv1.Namespace(gateway.Namespace)))
+		if namespace != "" && namespace != gateway.Namespace {
+			if _, found := grants[namespace]; !found {
+				var list gatewayv1.ReferenceGrantList
+				if err := r.APIReader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+					return model.Input{}, fmt.Errorf("list certificate ReferenceGrants: %w", err)
+				}
+				grants[namespace] = list.Items
+				input.ReferenceGrants = append(input.ReferenceGrants, list.Items...)
+			}
+			if !model.CertificateReferenceAllowed(gateway.Namespace, reference, grants[namespace]) {
+				continue
+			}
+		}
 		key, supported := model.CertificateSecretReference(gateway.Namespace, reference)
 		if !supported || key.Namespace == "" || key.Name == "" {
 			continue
-		}
-		if key.Namespace != gateway.Namespace {
-			if _, found := grants[key.Namespace]; !found {
-				var list gatewayv1.ReferenceGrantList
-				if err := r.APIReader.List(ctx, &list, client.InNamespace(key.Namespace)); err != nil {
-					return model.Input{}, fmt.Errorf("list certificate ReferenceGrants: %w", err)
-				}
-				grants[key.Namespace] = list.Items
-				input.ReferenceGrants = append(input.ReferenceGrants, list.Items...)
-			}
-			if !model.CertificateReferenceAllowed(gateway.Namespace, reference, grants[key.Namespace]) {
-				continue
-			}
 		}
 		if _, found := input.Certificates[key.String()]; found {
 			continue

@@ -19,8 +19,6 @@ package httproute
 import (
 	"context"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -70,57 +68,6 @@ func (r *Reconciler) enqueueHTTPRoutesForReferenceGrant(ctx context.Context, obj
 }
 
 func (r *Reconciler) enqueueHTTPRoutesForNamespace(ctx context.Context, object client.Object) []reconcile.Request {
-	namespace, ok := object.(*corev1.Namespace)
-	if !ok {
-		return nil
-	}
-	var routes gatewayv1.HTTPRouteList
-	// The cache's namespace index bounds this read to possible consumers of the
-	// changed labels. Parent lookups then avoid scanning all Gateways.
-	if err := r.List(ctx, &routes, client.InNamespace(namespace.Name)); err != nil {
-		log.FromContext(ctx).Error(err, "Could not list HTTPRoutes for Namespace", "namespace", namespace.Name)
-		return nil
-	}
-	gateways := make(map[types.NamespacedName]*gatewayv1.Gateway)
-	var consumers []gatewayv1.HTTPRoute
-	for _, route := range routes.Items {
-		for _, parent := range route.Spec.ParentRefs {
-			if !controller.IsGatewayParentRef(parent) {
-				continue
-			}
-			key := types.NamespacedName{Namespace: route.Namespace, Name: string(parent.Name)}
-			if parent.Namespace != nil {
-				key.Namespace = string(*parent.Namespace)
-			}
-			gateway, observed := gateways[key]
-			if !observed {
-				gateway = &gatewayv1.Gateway{}
-				if err := r.Get(ctx, key, gateway); err != nil {
-					if !apierrors.IsNotFound(err) {
-						log.FromContext(ctx).Error(err, "Could not get Gateway for Namespace", "gateway", key, "namespace", namespace.Name)
-					}
-					gateway = nil
-				}
-				gateways[key] = gateway
-			}
-			if gateway != nil && parentUsesNamespaceSelector(gateway, parent) {
-				consumers = append(consumers, route)
-				break
-			}
-		}
-	}
-	return r.enqueueHTTPRouteConsumers(ctx, consumers)
-}
-
-func parentUsesNamespaceSelector(gateway *gatewayv1.Gateway, parent gatewayv1.ParentReference) bool {
-	for _, listener := range gateway.Spec.Listeners {
-		if parent.SectionName != nil && *parent.SectionName != listener.Name || parent.Port != nil && *parent.Port != listener.Port {
-			continue
-		}
-		allowed := listener.AllowedRoutes
-		if allowed != nil && allowed.Namespaces != nil && allowed.Namespaces.From != nil && *allowed.Namespaces.From == gatewayv1.NamespacesFromSelector {
-			return true
-		}
-	}
-	return false
+	routes, _ := controller.NamespaceSelectorConsumers(ctx, r.Client, object)
+	return r.enqueueHTTPRouteConsumers(ctx, routes)
 }

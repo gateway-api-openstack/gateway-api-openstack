@@ -139,11 +139,15 @@ func TestNamespaceEventsFollowOnlySelectorParents(t *testing.T) {
 	queue := newReferenceWatchQueue(t)
 	handler.EnqueueRequestsFromMapFunc(r.enqueueHTTPRoutesForNamespace).Update(t.Context(), update, queue)
 	assertRouteRequests(t, drainReferenceWatchQueue(queue), direct, peer)
-	if parentUsesNamespaceSelector(gateway, gatewayv1.ParentReference{SectionName: ptr.To(gatewayv1.SectionName("all"))}) {
-		t.Fatal("unrelated listener was treated as a selector dependency")
-	}
-	if parentUsesNamespaceSelector(gateway, gatewayv1.ParentReference{Port: ptr.To(gatewayv1.PortNumber(8080))}) {
-		t.Fatal("unrelated listener port was treated as a selector dependency")
+	for _, other := range []gatewayv1.ParentReference{
+		{Name: parent.Name, Namespace: parent.Namespace, SectionName: ptr.To(gatewayv1.SectionName("all"))},
+		{Name: parent.Name, Namespace: parent.Namespace, Port: ptr.To(gatewayv1.PortNumber(8080))},
+	} {
+		direct.Spec.ParentRefs = []gatewayv1.ParentReference{other}
+		if err := base.Update(t.Context(), direct); err != nil {
+			t.Fatal(err)
+		}
+		assertRouteRequests(t, r.enqueueHTTPRoutesForNamespace(t.Context(), after))
 	}
 }
 

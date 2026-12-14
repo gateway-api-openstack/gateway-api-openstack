@@ -48,19 +48,13 @@ func compileRouteAction(rule gatewayv1.HTTPRouteRule) error {
 		}
 		return nil
 	}
-	for _, filter := range filters {
-		switch filter.Type {
-		case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
-			return compileRequestHeaderModifier()
-		case gatewayv1.HTTPRouteFilterRequestRedirect:
-			if err := compileRequestRedirect(filter.Redirect); err != nil {
-				return err
-			}
-		default:
-			return newRouteBuildError(routeErrorUnsupported, "HTTPRoute filter %s is not supported", filter.Type)
-		}
+	if redirect := model.RedirectAction(filters); redirect != nil {
+		return compileRequestRedirect(redirect)
 	}
-	return nil
+	if len(filters) == 1 && filters[0].Type == gatewayv1.HTTPRouteFilterRequestHeaderModifier {
+		return compileRequestHeaderModifier()
+	}
+	return newRouteBuildError(routeErrorUnsupported, "HTTPRoute filter combination is not supported")
 }
 
 func compileRequestHeaderModifier() error {
@@ -71,7 +65,7 @@ func compileRequestHeaderModifier() error {
 }
 
 func compileRequestRedirect(redirect *model.Redirect) error {
-	if redirect != nil && redirect.Hostname != nil {
+	if redirect.Hostname != nil {
 		return nil
 	}
 	// TODO(octavia): Lower redirects that preserve the request hostname when

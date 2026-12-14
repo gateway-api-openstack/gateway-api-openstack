@@ -281,20 +281,21 @@ func (r *Reconciler) selectRouteModel(
 			return routeSlotDecision{rejection: err}, nil
 		}
 		for _, candidate := range inputs.logical.Routes {
-			if candidate.Source.UID == route.UID && !hasAcceptedAttachment(candidate.Parents) {
-				return routeSlotDecision{rejection: newRouteBuildError(routeErrorNotAllowed, "no listener accepts the Route")}, nil
+			if candidate.Source.UID == route.UID && candidate.Source.Namespace == route.Namespace && candidate.Source.Name == route.Name {
+				if err := validateCandidateMatches(candidate, inputs.logical.Listeners); err != nil {
+					return routeSlotDecision{rejection: err}, nil
+				}
+				break
 			}
 		}
 		if isRedirectRule(route.Spec.Rules[0]) {
 			return routeSlotDecision{canReserve: true}, nil
 		}
-		reference := forwardingReference(route.Spec.Rules[0])
-		namespace := route.Namespace
-		if reference.Namespace != nil {
-			namespace = string(*reference.Namespace)
+		backend, err := forwardingService(route.Namespace, route.Spec.Rules[0])
+		if err != nil {
+			return routeSlotDecision{rejection: err}, nil
 		}
-		service := inputs.service(types.NamespacedName{Namespace: namespace, Name: string(reference.Name)})
-		return routeSlotForService(service, *reference.Port, topology.Topology.MemberMode), nil
+		return routeSlotForService(inputs.service(backend.service), backend.port, topology.Topology.MemberMode), nil
 	}
 	selection := routeSelectionSnapshot{}
 	if structurallySupported {
@@ -555,6 +556,15 @@ func (r *Reconciler) buildRouteCleanupSnapshot(
 		return routeCleanupSnapshot{}, controller.ErrUnsupportedGatewayAPIVersion
 	}
 	if validateRouteParent(&route, parent) != nil || !structurallySupportedRoute(&route) {
+		return snapshot, nil
+	}
+	// Recheck the listener policy before reading backends. A revoked
+	// attachment must be detachable even during a backend read failure.
+	logical, err := readRouteAttachmentModel(ctx, r.APIReader, &route, parent.gateway)
+	if err != nil {
+		return routeCleanupSnapshot{}, err
+	}
+	if len(logical.Routes) == 0 || validateCandidateMatches(logical.Routes[0], logical.Listeners) != nil {
 		return snapshot, nil
 	}
 	decision, err := r.evaluateRouteSlotWithReader(ctx, r.APIReader, &route, parent.gateway)

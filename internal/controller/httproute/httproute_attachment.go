@@ -18,59 +18,85 @@ package httproute
 
 import (
 	"context"
-	"fmt"
+	"slices"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
 
 func (r *Reconciler) observeParentAttachments(ctx context.Context, scope *httpRouteScope) error {
-	attachments, err := routeParentAttachments(ctx, r.Client, scope.route, scope.parents[0].gateway)
+	logical, err := readRouteAttachmentModel(ctx, r.Client, scope.route, scope.parents[0].gateway)
 	if err != nil {
 		return err
 	}
-	scope.attachments = attachments
+	if len(logical.Routes) == 0 {
+		return nil
+	}
+	route := logical.Routes[0]
+	scope.attachments = programmableRouteParents(route, logical.Listeners)
+	// A rejected parent never needs a forwarding model, but its status still
+	// reports whether the Route can refer to its Services.
+	if !slices.ContainsFunc(scope.attachments, func(parent model.ParentAttachment) bool {
+		return parent.State == model.AttachmentRejected && len(parent.Diagnostics) > 0 && parent.Diagnostics[0].Scope != model.ScopeRoute
+	}) {
+		return nil
+	}
+	input := model.Input{Routes: []gatewayv1.HTTPRoute{*scope.route}}
+	if err := graph.CollectBackendReferences(ctx, r.Client, &input); err != nil {
+		scope.rejectedParentReferenceError = err
+		return nil
+	}
+	for i, rule := range scope.route.Spec.Rules {
+		route.Rules[i].Backends = model.ResolveBackends(scope.route, rule, input)
+	}
+	inputs := routeModelInputs{input: input}
+	scope.rejectedParentReferences = inputs.routeReferences(route)
 	return nil
 }
 
-// routeParentAttachments evaluates attachment without interpreting unresolved
-// backend diagnostics. Live graph collection later seals the complete inputs.
-func routeParentAttachments(ctx context.Context, reader client.Reader, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) ([]model.ParentAttachment, error) {
+// readRouteAttachmentModel evaluates the Route's listeners and matches without
+// reading its backends. Live graph collection later seals the complete inputs.
+func readRouteAttachmentModel(ctx context.Context, reader client.Reader, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) (model.Gateway, error) {
 	input := model.Input{Gateway: gateway, Routes: []gatewayv1.HTTPRoute{*route}}
-	for _, listener := range gateway.Spec.Listeners {
-		if listener.AllowedRoutes == nil || listener.AllowedRoutes.Namespaces == nil || listener.AllowedRoutes.Namespaces.From == nil || *listener.AllowedRoutes.Namespaces.From != gatewayv1.NamespacesFromSelector {
-			continue
-		}
-		var namespace corev1.Namespace
-		if err := reader.Get(ctx, types.NamespacedName{Name: route.Namespace}, &namespace); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return nil, fmt.Errorf("get Route namespace for attachment: %w", err)
-			}
-		} else {
-			input.Namespaces = []corev1.Namespace{namespace}
-		}
-		break
+	if err := graph.CollectRouteNamespaces(ctx, reader, &input); err != nil {
+		return model.Gateway{}, err
 	}
-	logical, err := model.Compile(input)
-	if err != nil {
-		return nil, err
-	}
-	if len(logical.Routes) == 0 {
-		return nil, nil
-	}
-	return logical.Routes[0].Parents, nil
+	return model.Compile(input)
 }
 
-func hasAcceptedAttachment(attachments []model.ParentAttachment) bool {
-	for _, parent := range attachments {
-		if parent.State == model.AttachmentAccepted {
-			return true
+// The logical model includes terminated HTTPS. A parent accepted only by such
+// a listener cannot reserve the HTTP graph or share a programmed parent status.
+func programmableRouteParents(route model.Route, listeners []model.Listener) []model.ParentAttachment {
+	parents := slices.Clone(route.Parents)
+	eligible := make(map[gatewayv1.SectionName]bool, len(listeners))
+	for _, listener := range listeners {
+		eligible[listener.Name] = listener.CanProgramHTTP()
+	}
+	for i := range parents {
+		parent := &parents[i]
+		if parent.State != model.AttachmentAccepted {
+			continue
+		}
+		diagnostic := model.Diagnostic{Condition: string(gatewayv1.RouteConditionAccepted), Reason: string(gatewayv1.RouteReasonUnsupportedValue), Message: "selected listeners do not support plain HTTP forwarding"}
+		parent.State = model.AttachmentRejected
+		for _, attachment := range parent.Listeners {
+			if !eligible[attachment.Name] {
+				continue
+			}
+			if attachment.State == model.AttachmentAccepted {
+				parent.State = model.AttachmentAccepted
+				break
+			}
+			if len(attachment.Diagnostics) != 0 && diagnostic.Reason != string(gatewayv1.RouteReasonNoMatchingListenerHostname) {
+				diagnostic = attachment.Diagnostics[0]
+			}
+		}
+		if parent.State == model.AttachmentRejected {
+			parent.Diagnostics = []model.Diagnostic{diagnostic}
 		}
 	}
-	return false
+	return parents
 }
