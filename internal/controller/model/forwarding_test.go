@@ -131,8 +131,8 @@ func TestForwardingRejectsUnrepresentableRulesWithoutPartialPlan(t *testing.T) {
 			r.Spec.Rules[0].BackendRefs = nil
 			r.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{}}}
 		}},
-		{name: "multiple backends", change: func(r *gatewayv1.HTTPRoute) {
-			r.Spec.Rules[0].BackendRefs = append(r.Spec.Rules[0].BackendRefs, r.Spec.Rules[0].BackendRefs[0])
+		{name: "distinct backends", change: func(r *gatewayv1.HTTPRoute) {
+			r.Spec.Rules[0].BackendRefs = append(r.Spec.Rules[0].BackendRefs, backendReference("other", nil))
 		}},
 		{name: "zero weight", change: func(r *gatewayv1.HTTPRoute) { r.Spec.Rules[0].BackendRefs[0].Weight = ptr.To(int32(0)) }},
 		{name: "header modifier", change: func(r *gatewayv1.HTTPRoute) {
@@ -143,7 +143,11 @@ func TestForwardingRejectsUnrepresentableRulesWithoutPartialPlan(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			route := logicalRoute("specific", "/api")
 			test.change(&route)
-			got, err := LowerHTTPRouting(compileLogical(t, forwardingInput(logicalRoute("broad", "/"), route)))
+			input := forwardingInput(logicalRoute("broad", "/"), route)
+			other := backendService("other")
+			other.Namespace = route.Namespace
+			input.Services = append(input.Services, other)
+			got, err := LowerHTTPRouting(compileLogical(t, input))
 			var diagnostic *Diagnostic
 			if !errors.As(err, &diagnostic) || !reflect.DeepEqual(got, HTTPRouting{}) {
 				t.Fatalf("unsupported rule produced a partial forwarding plan: %#v, %v", got, err)
@@ -177,6 +181,9 @@ func TestForwardingPreservesCrossNamespaceAuthorization(t *testing.T) {
 	route.Namespace = "frontend"
 	route.Spec.ParentRefs[0].Namespace = ptr.To(gatewayv1.Namespace("apps"))
 	route.Spec.Rules[0].BackendRefs[0].Namespace = ptr.To(gatewayv1.Namespace("backend"))
+	repeated := *route.Spec.Rules[0].BackendRefs[0].DeepCopy()
+	repeated.Weight = ptr.To(int32(4))
+	route.Spec.Rules[0].BackendRefs = append(route.Spec.Rules[0].BackendRefs, repeated)
 	input := forwardingInput(route)
 	input.Gateway.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromAll)}}
 	input.Services[0].Namespace = "backend"

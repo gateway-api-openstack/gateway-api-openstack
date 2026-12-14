@@ -96,17 +96,8 @@ func allowsRoute(listener *gatewayv1.Listener, gatewayNamespace, routeNamespace 
 	if allowed == nil {
 		return gatewayNamespace == routeNamespace
 	}
-	if len(allowed.Kinds) != 0 {
-		found := false
-		for _, kind := range allowed.Kinds {
-			if kind.Kind == "HTTPRoute" && (kind.Group == nil || *kind.Group == gatewayv1.GroupName) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
+	if httpRoute, _ := HTTPRouteKinds(allowed); !httpRoute {
+		return false
 	}
 	if allowed.Namespaces == nil || allowed.Namespaces.From == nil {
 		return gatewayNamespace == routeNamespace
@@ -131,6 +122,22 @@ func allowsRoute(listener *gatewayv1.Listener, gatewayNamespace, routeNamespace 
 		}
 	}
 	return false
+}
+
+// HTTPRouteKinds reports whether an HTTP listener allows HTTPRoute and whether
+// its allowlist also names any unsupported kind. An empty list uses the protocol default.
+func HTTPRouteKinds(allowed *gatewayv1.AllowedRoutes) (httpRoute, unsupported bool) {
+	if allowed == nil || len(allowed.Kinds) == 0 {
+		return true, false
+	}
+	for _, kind := range allowed.Kinds {
+		if kind.Kind == "HTTPRoute" && (kind.Group == nil || *kind.Group == gatewayv1.GroupName) {
+			httpRoute = true
+		} else {
+			unsupported = true
+		}
+	}
+	return httpRoute, unsupported
 }
 
 // intersectHostnames preserves the effective hostname constraints for the
