@@ -158,6 +158,18 @@ func TestChildKeysRetainCanonicalOwnershipMetadata(t *testing.T) {
 	if _, err := identity.ChildTags(RolePool, key); err == nil {
 		t.Fatal("accepted mismatched role and child kind")
 	}
+	chunk := key
+	chunk.Kind, chunk.Predicate = cloud.ResourcePredicate, "path-1"
+	chunkTags, err := identity.ChildTags(RoleRulePath, chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err := ChildKey(chunkTags); err != nil || parsed != chunk || !identity.MatchesRoute(chunkTags, RoleRulePath) {
+		t.Fatalf("could not rediscover path chunk: %+v, %v", parsed, err)
+	}
+	if _, err := identity.ChildTags(RoleRuleHeader, chunk); err == nil {
+		t.Fatal("accepted header role for a path chunk")
+	}
 	for _, changed := range [][]string{tags[:len(tags)-1], append(append([]string(nil), tags...), tags[len(tags)-1]), append(append([]string(nil), tags[:len(tags)-1]...), Tag("resource-key", "rule/07"))} {
 		if _, err := ChildKey(changed); err == nil {
 			t.Fatal("accepted missing, duplicate, or noncanonical child key")

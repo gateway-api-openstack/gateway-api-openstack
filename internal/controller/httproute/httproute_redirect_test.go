@@ -154,7 +154,7 @@ func TestUnrepresentableMatchesDoNotAcquireRouteBinding(t *testing.T) {
 			route.UID, route.Generation = "route-uid", 1
 			objects := []client.Object{class, gateway, route}
 			if name == "path" {
-				route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/" + strings.Repeat("a", 255))}}}
+				route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/" + strings.Repeat("a", 1024))}}}
 				service, slices, node := validNodePortBackend(gateway.Namespace, "backend")
 				objects = append(objects, service, slices, node)
 			} else {

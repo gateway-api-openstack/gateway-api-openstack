@@ -31,14 +31,17 @@ func TestGraphRejectsUnrepresentableMatchesBeforeCloudReads(t *testing.T) {
 		name   string
 		change func(*cloud.RouteMatchSpec)
 	}{
-		{name: "prefix expansion exceeds value limit", change: func(match *cloud.RouteMatchSpec) {
-			match.PathType, match.PathValue = cloud.PathMatchPrefix, "/"+strings.Repeat("a", 254)
+		{name: "path exceeds Gateway API limit", change: func(match *cloud.RouteMatchSpec) {
+			match.PathType, match.PathValue = cloud.PathMatchPrefix, "/"+strings.Repeat("a", 1024)
 		}},
 		{name: "hostname escaping exceeds value limit", change: func(match *cloud.RouteMatchSpec) {
 			match.Hostname = strings.Repeat("a.", 120) + "a"
 		}},
 		{name: "header value exceeds limit", change: func(match *cloud.RouteMatchSpec) {
 			match.Headers = []cloud.HeaderMatch{{Name: "x-value", Value: strings.Repeat("a", 256)}}
+		}},
+		{name: "comma-separated header cannot preserve literal value", change: func(match *cloud.RouteMatchSpec) {
+			match.Headers = []cloud.HeaderMatch{{Name: "x-value", Value: "blue, green"}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

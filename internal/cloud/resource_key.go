@@ -142,10 +142,9 @@ func ParseResourceKey(value string) (ResourceKey, error) {
 		key.Kind = ResourcePredicate
 		key.Predicate = parts[12]
 		if key.Predicate != "path" && key.Predicate != "host" {
-			if !strings.HasPrefix(key.Predicate, "header-") {
-				return invalid()
-			}
-			if _, valid := ordinal(strings.TrimPrefix(key.Predicate, "header-")); !valid {
+			kind, index, _ := strings.Cut(key.Predicate, "-")
+			n, valid := ordinal(index)
+			if !valid || kind != "header" && (kind != "path" || n == 0) {
 				return invalid()
 			}
 		}
