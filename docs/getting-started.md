@@ -1,22 +1,13 @@
-# Getting started with the current controller
+# Getting started
 
-The controller is pre-alpha.
-No supported environment profile or release image is available.
-See the [compatibility record](providers/compatibility.md) for development evidence and the [roadmap](../ROADMAP.md) for remaining work.
-
-Use these base manifests only in a disposable test project.
-Keep cloud-provider-openstack responsible for Services of type `LoadBalancer`.
-This controller creates separate resources only for its Gateway API objects.
-
-For automated validation, use the [OpenStack E2E runner](testing-openstack-e2e.md), which creates a separate test installation in a dedicated or shared project.
-The [conformance plan](testing-conformance.md) describes the separate Gateway API requirements and current gaps.
+This guide installs the pre-alpha controller in a disposable OpenStack project and routes HTTP traffic to a NodePort Service.
+For a shared project, use the [OpenStack E2E runner](testing-openstack-e2e.md).
+See the [compatibility record](providers/compatibility.md) for tested configurations.
 
 ## Prerequisites
 
 - A Kubernetes cluster with the Gateway API Standard Channel v1.6.1 CRDs.
-- An OpenStack project with Octavia and Neutron access.
-  The controller accepts only Amphora.
-  Support claims are limited to environment profiles with published compatibility evidence.
+- An OpenStack project with access to Neutron and the Octavia Amphora provider.
 - A Keystone application credential with only the permissions that the controller needs, stored in a named `clouds.yaml` entry.
 - A VIP subnet and a member subnet from which Amphora can reach the selected Kubernetes Node addresses and allocated NodePorts.
 - Security groups and routing that allow Amphora health checks and HTTP traffic to those Node addresses and NodePorts.
@@ -27,7 +18,6 @@ The [conformance plan](testing-conformance.md) describes the separate Gateway AP
 
 Each class selects network placement and Node addresses through an OpenStackGatewayClassConfig.
 See the [configuration reference](reference/class-configuration.md) for the fields and [worker eligibility rules](reference/class-configuration.md#worker-nodeport-members).
-These instructions use NodePort mode.
 The experimental [direct endpoint mode](reference/class-configuration.md#direct-endpoint-members) requires a working IPv4 path between Amphora and the backend Pods.
 
 The controller does not create networks, subnets, routers, or backend security groups and does not attach security groups to worker ports.
@@ -214,12 +204,11 @@ kubectl -n gateway-api-openstack-demo get gateway edge -o yaml
 kubectl -n gateway-api-openstack-demo get httproute basic -o yaml
 ```
 
-The example intentionally uses one Gateway, one HTTP listener, one HTTPRoute, one rule, one PathPrefix match, and one NodePort Service backend.
-First check that GatewayClass reports `Accepted=True`.
-This verifies the class inputs and read-only cloud checks, not network connectivity or provisioning permissions.
-Then wait until the Gateway's `Accepted` and `Programmed` conditions are `True`.
-In the HTTPRoute parent status, wait for `Accepted`, `ResolvedRefs`, and the `<controller-domain>/Programmed` condition defined by this controller to become `True`.
-The address is published at `Gateway.status.addresses[0].value`.
+Check that GatewayClass reports `Accepted=True` after validating its configuration and reading the cloud topology.
+Wait for the Gateway to report `Accepted=True` and `Programmed=True`.
+In the HTTPRoute parent status, `Accepted` describes listener attachment and `ResolvedRefs` describes the backend references.
+For this example, both should be `True` and `<controller-domain>/Programmed` should be `True` before you test traffic.
+Read the address from Gateway status.
 
 ```sh
 kubectl -n gateway-api-openstack-demo get gateway edge \
