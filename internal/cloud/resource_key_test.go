@@ -23,6 +23,7 @@ func TestResourceKeyCanonicalParsing(t *testing.T) {
 		"listener/HTTP/80", "listener/HTTP/65535", "rule/0", "rule/63",
 		"listener/HTTP/8080/rule/3/match/7/host/2/path/prefix",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/path",
+		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/path-1",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/host",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/header-15",
 	} {
@@ -39,6 +40,8 @@ func TestResourceKeyCanonicalParsing(t *testing.T) {
 		"listener/HTTP/80/rule/0/match/0/host/0/path/regex",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/header--1",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/header-01",
+		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/path-0",
+		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/path-01",
 		"listener/HTTP/80/rule/0/match/0/host/0/path/exact/predicate/unknown",
 	} {
 		t.Run(value, func(t *testing.T) {

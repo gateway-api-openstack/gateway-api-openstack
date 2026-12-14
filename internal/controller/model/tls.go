@@ -17,6 +17,7 @@ limitations under the License.
 package model
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -137,6 +138,20 @@ func certificateRevision(secret *corev1.Secret) (CertificateRevision, string) {
 	pair, err := tls.X509KeyPair(certificate, key)
 	if err != nil {
 		return CertificateRevision{}, "certificate Secret contains an invalid certificate or private key, or they do not match"
+	}
+	// X509KeyPair skips malformed PEM blocks if it can still load a key pair.
+	// A partially decoded chain must not identify the same revision as a complete one.
+	var starts, ends int
+	for line := range bytes.Lines(certificate) {
+		switch string(bytes.TrimRight(line, " \t\r\n")) {
+		case "-----BEGIN CERTIFICATE-----":
+			starts++
+		case "-----END CERTIFICATE-----":
+			ends++
+		}
+	}
+	if starts != len(pair.Certificate) || ends != len(pair.Certificate) {
+		return CertificateRevision{}, "certificate Secret contains an invalid certificate chain"
 	}
 	// X509KeyPair has already parsed the leaf and checked its key. Hash the
 	// ordered, self-delimiting DER certificates so PEM formatting is immaterial.

@@ -31,6 +31,33 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 )
 
+func TestNodePortBackendIgnoresDeletingEndpointSlices(t *testing.T) {
+	for _, policy := range []corev1.ServiceExternalTrafficPolicy{corev1.ServiceExternalTrafficPolicyLocal, corev1.ServiceExternalTrafficPolicyCluster} {
+		t.Run(string(policy), func(t *testing.T) {
+			service, previous, _ := validNodePortBackend("default", "backend")
+			service.Spec.ExternalTrafficPolicy = policy
+			current := previous.DeepCopy()
+			current.Name = "replacement"
+			current.Endpoints[0].NodeName = ptr.To("replacement-worker")
+			previous.DeletionTimestamp = ptr.To(metav1.Now())
+
+			_, err := readyBackendNodes(service, &service.Spec.Ports[0], []discoveryv1.EndpointSlice{*previous})
+			var pending *routeBuildError
+			if !errors.As(err, &pending) || pending.kind != routeErrorPending {
+				t.Fatalf("deleting slice alone yielded %v, want pending", err)
+			}
+			ready, err := readyBackendNodes(service, &service.Spec.Ports[0], []discoveryv1.EndpointSlice{*previous, *current})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nodes := ready[current.AddressType]
+			if _, found := nodes[*current.Endpoints[0].NodeName]; !found || len(nodes) != 1 {
+				t.Fatalf("ready nodes = %v, want only the replacement worker", nodes)
+			}
+		})
+	}
+}
+
 func TestNodePortMembersWorkerEligibility(t *testing.T) {
 	tests := []struct {
 		name    string

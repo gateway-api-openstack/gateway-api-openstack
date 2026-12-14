@@ -444,6 +444,10 @@ func (s *openStackSuite) probeExternalTraffic(ctx context.Context, address strin
 	return s.probeRoutingTraffic(ctx, address, s.hostname)
 }
 
+func (s *openStackSuite) routingHeaderValue() string {
+	return "run " + s.config.RunID + "\tactive"
+}
+
 func (s *openStackSuite) probeRoutingTraffic(ctx context.Context, address, hostname string) bool {
 	expectedBody := "gateway-api-openstack-e2e-" + s.config.RunID
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -452,7 +456,7 @@ func (s *openStackSuite) probeRoutingTraffic(ctx context.Context, address, hostn
 		return false
 	}
 	request.Host = hostname
-	request.Header.Set("X-E2E-Route", s.config.RunID)
+	request.Header.Set("X-E2E-Route", s.routingHeaderValue())
 	// Sample new connections so an existing keep-alive connection cannot hide
 	// a broken member transition.
 	request.Close = true

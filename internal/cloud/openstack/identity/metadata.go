@@ -155,7 +155,7 @@ func ValidateChildRole(role string, key cloud.ResourceKey) error {
 	case RolePolicyPrefix:
 		valid = key.Kind == cloud.ResourcePolicy && key.Variant == "prefix"
 	case RoleRulePath:
-		valid = key.Kind == cloud.ResourcePredicate && key.Predicate == "path"
+		valid = key.Kind == cloud.ResourcePredicate && (key.Predicate == "path" || strings.HasPrefix(key.Predicate, "path-"))
 	case RoleRuleHost:
 		valid = key.Kind == cloud.ResourcePredicate && key.Predicate == "host"
 	case RoleRuleHeader:

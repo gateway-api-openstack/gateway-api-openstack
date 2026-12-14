@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
@@ -97,26 +98,76 @@ func TestGatewayCountsDistinctRoutesUsingCurrentAttachments(t *testing.T) {
 		route.Status.Parents = append(route.Status.Parents, gatewayv1.RouteParentStatus{ParentRef: parent, ControllerName: cfg.ControllerName, Conditions: []metav1.Condition{controller.Condition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), "Accepted", route.Generation)}})
 	}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: route.Namespace, Labels: map[string]string{"access": "allowed"}}}
-	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(route, namespace).Build()
+	// A cached route can outlive the namespace used by its listener selector.
+	stale := route.DeepCopy()
+	stale.Namespace, stale.UID = "removed", "removed-uid"
+	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(route, namespace, stale).Build()
 	reconciler := &Reconciler{Client: kubeClient, Config: cfg}
-	counts, err := reconciler.attachedRouteCounts(t.Context(), gateway)
-	if err != nil {
+	if err := reconciler.setGatewayProgrammed(t.Context(), gateway, gateway.Spec.Listeners, cloud.GatewayState{}); err != nil {
 		t.Fatal(err)
 	}
-	if counts["api"] != 1 || counts["other"] != 0 {
-		t.Fatalf("counts: %#v", counts)
+	if statuses := gateway.Status.Listeners; len(statuses) != 2 || statuses[0].AttachedRoutes != 1 || statuses[1].AttachedRoutes != 0 {
+		t.Fatalf("listener status with a missing namespace: %#v", statuses)
 	}
 	namespace.Labels["access"] = "denied"
 	if err := kubeClient.Update(t.Context(), namespace); err != nil {
 		t.Fatal(err)
 	}
-	counts, err = reconciler.attachedRouteCounts(t.Context(), gateway)
+	counts, err := reconciler.attachedRouteCounts(t.Context(), gateway)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if counts["api"] != 0 || counts["other"] != 0 {
 		t.Fatalf("revoked namespace still counted: %#v", counts)
 	}
+	reconciler.Client = interceptor.NewClient(kubeClient, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return context.DeadlineExceeded
+		},
+	})
+	if counts, err := reconciler.attachedRouteCounts(t.Context(), gateway); counts != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("namespace read failed: counts=%v, error=%v", counts, err)
+	}
+}
+
+func TestGatewayProgramsHTTPWhenAnotherAllowedKindIsUnsupported(t *testing.T) {
+	cfg := testConfig()
+	gateway := programmedTestGateway(cfg)
+	gateway.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{
+		Kinds: []gatewayv1.RouteGroupKind{{Kind: "GRPCRoute"}, {Kind: "HTTPRoute"}},
+	}
+	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "openstack"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: cfg.ControllerName}}
+	kube := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(gateway).WithObjects(class, gateway).Build()
+	provider := &recordingProvider{}
+	r := newTestReconciler(Reconciler{Client: kube, APIReader: kube, Config: cfg, Coordinator: &graph.Coordinator{}}, provider)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+	check := func(wantStatus metav1.ConditionStatus, wantReason gatewayv1.ListenerConditionReason) {
+		t.Helper()
+		if _, err := r.Reconcile(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
+		if err := kube.Get(t.Context(), request.NamespacedName, gateway); err != nil {
+			t.Fatal(err)
+		}
+		if len(gateway.Status.Listeners) != 1 {
+			t.Fatalf("listener statuses: %+v", gateway.Status.Listeners)
+		}
+		status := gateway.Status.Listeners[0]
+		programmed := meta.FindStatusCondition(status.Conditions, string(gatewayv1.ListenerConditionProgrammed))
+		refs := meta.FindStatusCondition(status.Conditions, string(gatewayv1.ListenerConditionResolvedRefs))
+		if programmed == nil || programmed.Status != metav1.ConditionTrue || !reflect.DeepEqual(status.SupportedKinds, supportedHTTPRouteKinds()) {
+			t.Fatalf("HTTPRoute must keep its programmed listener: %+v", status)
+		}
+		if refs == nil || refs.Status != wantStatus || refs.Reason != string(wantReason) {
+			t.Fatalf("ResolvedRefs = %+v, want %s/%s", refs, wantStatus, wantReason)
+		}
+	}
+	check(metav1.ConditionFalse, gatewayv1.ListenerReasonInvalidRouteKinds)
+	gateway.Spec.Listeners[0].AllowedRoutes.Kinds = []gatewayv1.RouteGroupKind{{Kind: "HTTPRoute"}}
+	if err := kube.Update(t.Context(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionTrue, gatewayv1.ListenerReasonResolvedRefs)
 }
 
 func TestGatewayGraphRejectsSpecChangeBeforeStatusCheckpoint(t *testing.T) {

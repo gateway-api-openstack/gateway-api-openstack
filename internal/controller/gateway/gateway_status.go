@@ -20,8 +20,6 @@ import (
 	"context"
 	"errors"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,6 +28,7 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/model"
 )
 
@@ -63,18 +62,11 @@ func failedListenerStatus(listener gatewayv1.Listener, existing []metav1.Conditi
 		diagnostics = detailed.listenerDiagnostics[listener.Name]
 		listenerSpecific = len(diagnostics) != 0 || listener.Protocol != gatewayv1.HTTPProtocolType
 	}
-	invalidRouteKinds := false
-	for _, diagnostic := range diagnostics {
-		if diagnostic.Reason == string(gatewayv1.ListenerReasonInvalidRouteKinds) {
-			invalidRouteKinds = true
-			break
-		}
-	}
 	listenerStatus := gatewayv1.ListenerStatus{
 		Name:       listener.Name,
 		Conditions: existing,
 	}
-	if listener.Protocol == gatewayv1.HTTPProtocolType && (!invalidRouteKinds || listenerAllowsHTTPRoute(listener)) {
+	if httpRoute, _ := model.HTTPRouteKinds(listener.AllowedRoutes); listener.Protocol == gatewayv1.HTTPProtocolType && httpRoute {
 		listenerStatus.SupportedKinds = supportedHTTPRouteKinds()
 	}
 	acceptedStatus := metav1.ConditionFalse
@@ -356,7 +348,7 @@ func (r *Reconciler) setGatewayProvisioningStatus(
 			AttachedRoutes: counts[listener.Name],
 			Conditions:     existingListenerConditions(gateway, listener.Name),
 		}
-		setAcceptedListenerConditions(&status.Conditions, gateway.Generation)
+		setAcceptedListenerConditions(&status.Conditions, listener, gateway.Generation)
 		generation := controller.ConditionObservedGeneration(status.Conditions, string(gatewayv1.ListenerConditionProgrammed), gateway.Generation, advanceProgrammedGeneration)
 		controller.SetCondition(&status.Conditions, controller.Condition(string(gatewayv1.ListenerConditionProgrammed), programmed, string(listenerReason), message, generation))
 		statuses = append(statuses, status)
@@ -374,9 +366,15 @@ func (r *Reconciler) setGatewayProgrammed(ctx context.Context, gateway *gatewayv
 	return nil
 }
 
-func setAcceptedListenerConditions(conditions *[]metav1.Condition, generation int64) {
+func setAcceptedListenerConditions(conditions *[]metav1.Condition, listener gatewayv1.Listener, generation int64) {
 	controller.SetCondition(conditions, controller.Condition(string(gatewayv1.ListenerConditionAccepted), metav1.ConditionTrue, string(gatewayv1.ListenerReasonAccepted), "Listener is accepted", generation))
-	controller.SetCondition(conditions, controller.Condition(string(gatewayv1.ListenerConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.ListenerReasonResolvedRefs), "Listener references are resolved", generation))
+	resolved := controller.Condition(string(gatewayv1.ListenerConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.ListenerReasonResolvedRefs), "Listener references are resolved", generation)
+	if _, unknown := model.HTTPRouteKinds(listener.AllowedRoutes); unknown {
+		resolved.Status = metav1.ConditionFalse
+		resolved.Reason = string(gatewayv1.ListenerReasonInvalidRouteKinds)
+		resolved.Message = "Listener allowedRoutes includes an unsupported Route kind"
+	}
+	controller.SetCondition(conditions, resolved)
 	controller.SetCondition(conditions, controller.Condition(string(gatewayv1.ListenerConditionConflicted), metav1.ConditionFalse, string(gatewayv1.ListenerReasonNoConflicts), "Listener has no conflicts", generation))
 }
 
@@ -410,19 +408,8 @@ func (r *Reconciler) attachedRouteCounts(ctx context.Context, gateway *gatewayv1
 			input.Routes = append(input.Routes, *route)
 		}
 	}
-	if gatewayUsesNamespaceSelector(gateway) {
-		seen := make(map[string]bool)
-		for _, route := range input.Routes {
-			if seen[route.Namespace] {
-				continue
-			}
-			var namespace corev1.Namespace
-			if err := r.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
-				return nil, err
-			}
-			input.Namespaces = append(input.Namespaces, namespace)
-			seen[route.Namespace] = true
-		}
+	if err := graph.CollectRouteNamespaces(ctx, r.Client, &input); err != nil {
+		return nil, err
 	}
 	logical, err := model.Compile(input)
 	if err != nil {
@@ -433,13 +420,4 @@ func (r *Reconciler) attachedRouteCounts(ctx context.Context, gateway *gatewayv1
 		counts[listener.Name] = listener.AttachedRoutes
 	}
 	return counts, nil
-}
-
-func gatewayUsesNamespaceSelector(gateway *gatewayv1.Gateway) bool {
-	for _, listener := range gateway.Spec.Listeners {
-		if allowed := listener.AllowedRoutes; allowed != nil && allowed.Namespaces != nil && allowed.Namespaces.From != nil && *allowed.Namespaces.From == gatewayv1.NamespacesFromSelector {
-			return true
-		}
-	}
-	return false
 }

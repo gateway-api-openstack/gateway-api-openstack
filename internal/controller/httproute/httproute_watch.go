@@ -182,11 +182,11 @@ func (r *Reconciler) enqueueHTTPRoutesForNode(ctx context.Context, object client
 		if !managed {
 			continue
 		}
-		backend := forwardingReference(route.Spec.Rules[0])
-		serviceKey := types.NamespacedName{Namespace: route.Namespace, Name: string(backend.Name)}
-		if backend.Namespace != nil {
-			serviceKey.Namespace = string(*backend.Namespace)
+		backend, err := forwardingService(route.Namespace, route.Spec.Rules[0])
+		if err != nil {
+			continue
 		}
+		serviceKey := backend.service
 		if serviceKey.Namespace != route.Namespace {
 			allowed, err := inputs.referenceAllowed(ctx, r.Client, route.Namespace, serviceKey)
 			if err != nil {
@@ -229,6 +229,9 @@ func (r *Reconciler) nodeHasReadyEndpoint(ctx context.Context, serviceKey types.
 		return false, err
 	}
 	for _, slice := range slices.Items {
+		if !slice.DeletionTimestamp.IsZero() {
+			continue
+		}
 		for _, endpoint := range slice.Endpoints {
 			if endpoint.NodeName != nil && *endpoint.NodeName == nodeName && endpointReady(endpoint.Conditions) {
 				return true, nil

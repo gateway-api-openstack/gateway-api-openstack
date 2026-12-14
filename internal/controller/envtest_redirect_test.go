@@ -42,6 +42,10 @@ func testHTTPRouteRedirectTransitions(t *testing.T, apiClient, cacheClient clien
 	t.Helper()
 	config.SupportsHTTPRedirects = true
 	route := envtestHTTPRoute(gateway.Namespace, "redirect-transitions", gateway.Name, "backend")
+	const headerValue = "blue green\tcanary"
+	route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{
+		Headers: []gatewayv1.HTTPHeaderMatch{{Name: "X-Stage", Value: headerValue}},
+	}}
 	if err := apiClient.Create(t.Context(), route); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +116,11 @@ func testHTTPRouteRedirectTransitions(t *testing.T, apiClient, cacheClient clien
 		if len(rules) != 1 || len(rules[0].Matches) != 1 {
 			t.Fatalf("unexpected Route rules: %#v", rules)
 		}
-		got := rules[0].Matches[0].Redirect
+		match := rules[0].Matches[0]
+		if !slices.Equal(match.Headers, []cloud.HeaderMatch{{Name: "x-stage", Value: headerValue}}) {
+			t.Fatalf("exact header changed during action transition: %#v", match.Headers)
+		}
+		got := match.Redirect
 		if redirect == nil {
 			if got != nil || len(rules[0].Members) == 0 {
 				t.Fatalf("forwarding graph=%#v", rules[0])
@@ -160,7 +168,11 @@ func testHTTPRouteRedirectTransitions(t *testing.T, apiClient, cacheClient clien
 	assertGraph(&cloud.HTTPRedirect{Prefix: "http://redirect.example.test", StatusCode: http.StatusMovedPermanently})
 
 	route.Spec.Rules[0].Filters = nil
-	route.Spec.Rules[0].BackendRefs = backendRefs
+	// Restore the same Service port through both implicit and explicit references.
+	alias := *backendRefs[0].DeepCopy()
+	alias.Group, alias.Kind = ptr.To(gatewayv1.Group("")), ptr.To(gatewayv1.Kind("Service"))
+	alias.Namespace, alias.Weight = ptr.To(gatewayv1.Namespace(route.Namespace)), ptr.To(int32(3))
+	route.Spec.Rules[0].BackendRefs = append(backendRefs, alias)
 	if err := apiClient.Update(t.Context(), route); err != nil {
 		t.Fatalf("restore backend through the API: %v", err)
 	}

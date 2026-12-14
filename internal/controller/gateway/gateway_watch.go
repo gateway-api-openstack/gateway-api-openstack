@@ -119,8 +119,16 @@ func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 		// Secret data is read through APIReader only after reference authorization.
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.gatewayRequestsForCertificateSecret), builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		Watches(&gatewayv1.ReferenceGrant{}, handler.EnqueueRequestsFromMapFunc(r.gatewayRequestsForCertificateGrant), builder.WithPredicates(controller.GenerationOrDeletionChangedPredicate())).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.gatewayRequestsForNamespace), builder.WithPredicates(controller.NamespacePredicate())).
 		Named("gateway").
 		Complete(r)
+}
+
+// A Route can stay accepted by one listener while another listener gains or
+// loses it. Its parent status need not change, so watch the Namespace directly.
+func (r *Reconciler) gatewayRequestsForNamespace(ctx context.Context, object client.Object) []reconcile.Request {
+	_, parents := controller.NamespaceSelectorConsumers(ctx, r.Client, object)
+	return parents
 }
 
 func (r *Reconciler) gatewayRequestsForCertificateSecret(ctx context.Context, object client.Object) []reconcile.Request {
@@ -167,9 +175,10 @@ func gatewayCertificateGrantApplies(gateway *gatewayv1.Gateway, grant gatewayv1.
 			continue
 		}
 		for _, reference := range listener.TLS.CertificateRefs {
-			key, supported := model.CertificateSecretReference(gateway.Namespace, reference)
-			if supported && key.Namespace != gateway.Namespace && key.Namespace == grant.Namespace &&
-				model.CertificateReferenceAllowed(gateway.Namespace, reference, []gatewayv1.ReferenceGrant{grant}) {
+			if reference.Namespace == nil || string(*reference.Namespace) == gateway.Namespace {
+				continue
+			}
+			if model.CertificateReferenceAllowed(gateway.Namespace, reference, []gatewayv1.ReferenceGrant{grant}) {
 				return true
 			}
 		}

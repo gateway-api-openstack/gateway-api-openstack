@@ -94,11 +94,15 @@ func TestEndpointDeletionStillEnqueuesLocalBackends(t *testing.T) {
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: "default", Name: "backend-1"}, &endpoint); err != nil {
 		t.Fatal(err)
 	}
+	endpoint.Finalizers = []string{"test.example.com/retain"}
+	if err := reader.Update(ctx, &endpoint); err != nil {
+		t.Fatal(err)
+	}
 	if err := reader.Delete(ctx, &endpoint); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(r.enqueueHTTPRoutesForNode(ctx, node)); got != 0 {
-		t.Fatalf("Node event retained deleted local endpoints: %d routes", got)
+		t.Fatalf("Node event retained local endpoints from a deleting slice: %d routes", got)
 	}
 	requests := r.enqueueHTTPRoutesForEndpointSlice(ctx, &endpoint)
 	names := make(map[string]bool, len(requests))

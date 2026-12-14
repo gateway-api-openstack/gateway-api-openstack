@@ -93,7 +93,8 @@ func (r *Reconciler) setRouteUnsupportedVersion(
 		})
 	}
 	*route = current
-	scope.setStatuses(updates)
+	// The live version check supersedes every cached attachment observation.
+	scope.statusPlan = &routeStatusPlan{kind: routeStatusPlanReplace, updates: updates, validateOwnership: true}
 	result := ctrl.Result{}
 	if recheckVersion {
 		result.RequeueAfter = controller.GatewayAPIVersionRequeueAfter(route.UID)

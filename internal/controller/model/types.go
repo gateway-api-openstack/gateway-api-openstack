@@ -92,6 +92,18 @@ type Listener struct {
 	AttachedRoutes      int32
 	Rules               []RouteMatch
 	Diagnostics         []Diagnostic
+	mixedRouteKinds     bool
+}
+
+// CanProgramHTTP reports whether the HTTP data path can serve this listener.
+// An unsupported sibling kind has its own ResolvedRefs condition. It does
+// not invalidate an explicitly allowed HTTPRoute on the same listener.
+func (l Listener) CanProgramHTTP() bool {
+	if l.Protocol != gatewayv1.HTTPProtocolType || l.TLS != nil {
+		return false
+	}
+	return len(l.Diagnostics) == 0 || l.mixedRouteKinds && len(l.Diagnostics) == 1 &&
+		l.Diagnostics[0].Reason == string(gatewayv1.ListenerReasonInvalidRouteKinds)
 }
 
 // Route retains every rule and each ParentRef targeting this Gateway.
@@ -166,6 +178,7 @@ type RouteMatch struct {
 	// Hostname, the intersection with the listener used for the L7 predicate.
 	RouteHostname string
 	Match         Match
+	Redirect      *RedirectTarget
 }
 
 func source(object metav1.Object) Source {

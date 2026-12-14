@@ -32,15 +32,16 @@ import (
 )
 
 type routeReconcileStatus struct {
-	accepted          metav1.ConditionStatus
-	acceptedReason    string
-	acceptedMessage   string
-	resolved          metav1.ConditionStatus
-	resolvedReason    string
-	resolvedMessage   string
-	programmed        metav1.ConditionStatus
-	programmedReason  string
-	programmedMessage string
+	referenceReadFailed bool
+	accepted            metav1.ConditionStatus
+	acceptedReason      string
+	acceptedMessage     string
+	resolved            metav1.ConditionStatus
+	resolvedReason      string
+	resolvedMessage     string
+	programmed          metav1.ConditionStatus
+	programmedReason    string
+	programmedMessage   string
 }
 
 type parentStatusUpdate struct {
