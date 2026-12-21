@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *testing.T) {
@@ -34,7 +35,7 @@ func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *te
 			name = "disappeared after discovery"
 		}
 		t.Run(name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			remaining := true
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -43,7 +44,7 @@ func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *te
 				case request.Method == http.MethodGet && request.URL.Path == "/floatingips":
 					assertGatewayFloatingIPDiscoveryQuery(t, request)
 					if request.URL.Query().Get("marker") == "" {
-						safetyWriteJSON(t, w, map[string]any{
+						openstacktest.WriteJSON(t, w, map[string]any{
 							"floatingips":       []any{map[string]string{"id": "foreign-fip", "project_id": "project-a", "description": "another controller", "port_id": "foreign-port"}},
 							"floatingips_links": []map[string]string{{"rel": "next", "href": "http://openstack.test/floatingips?project_id=project-a&marker=foreign-fip"}},
 						})
@@ -55,7 +56,7 @@ func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *te
 						item["description"] += "; controller-version=previous-release"
 						items = append(items, item)
 					}
-					safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 				case request.Method == http.MethodDelete && request.URL.Path == "/floatingips/owned-fip":
 					remaining = false
 					w.WriteHeader(http.StatusNoContent)
@@ -63,7 +64,7 @@ func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *te
 					t.Fatalf("unexpected Neutron request: %s %s", request.Method, request.URL)
 				}
 			})
-			clients := ServiceClients{LoadBalancer: safetyServiceClient(absentGatewayHandler(t, identity, getNotFound)), Network: safetyServiceClient(network), ProjectID: "project-a"}
+			clients := ServiceClients{LoadBalancer: openstacktest.ServiceClient(absentGatewayHandler(t, identity, getNotFound)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}
 			spec := absentGatewaySpec(identity, cloud.GraphDelete)
 			result, err := newTestProvider(t, clients, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
 			if err != nil || result.Outcome.State != cloud.OutcomeProgressing {
@@ -88,7 +89,7 @@ func TestGatewayDeletionFindsDetachedFloatingIPAfterLoadBalancerDisappears(t *te
 }
 
 func TestAbsentGatewayRejectsConflictingFloatingIPBeforeMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	tests := []struct {
 		name   string
 		change func(map[string]string) []map[string]string
@@ -130,9 +131,9 @@ func TestAbsentGatewayRejectsConflictingFloatingIPBeforeMutation(t *testing.T) {
 					t.Fatalf("mutation with conflicting ownership: %s %s", request.Method, request.URL)
 				}
 				assertGatewayFloatingIPDiscoveryQuery(t, request)
-				safetyWriteJSON(t, w, map[string]any{"floatingips": test.change(detachedGatewayFloatingIP(identity))})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": test.change(detachedGatewayFloatingIP(identity))})
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(absentGatewayHandler(t, identity, false)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(absentGatewayHandler(t, identity, false)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(context.Background(), absentGatewaySpec(identity, cloud.GraphDelete))
 			if !errors.Is(err, cloud.ErrOwnershipConflict) {
 				t.Fatalf("error = %v, want ownership conflict", err)
@@ -144,15 +145,15 @@ func TestAbsentGatewayRejectsConflictingFloatingIPBeforeMutation(t *testing.T) {
 func TestAbsentGatewayPreservesDetachedFloatingIPOutsideDeletion(t *testing.T) {
 	for _, disposition := range []cloud.GraphDisposition{cloud.GraphPreserve, cloud.GraphEnsure} {
 		t.Run(string(disposition), func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				if request.Method != http.MethodGet || request.URL.Path != "/floatingips" {
 					t.Fatalf("unexpected mutation: %s %s", request.Method, request.URL)
 				}
 				assertGatewayFloatingIPDiscoveryQuery(t, request)
-				safetyWriteJSON(t, w, map[string]any{"floatingips": []any{detachedGatewayFloatingIP(identity)}})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{detachedGatewayFloatingIP(identity)}})
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(absentGatewayHandler(t, identity, false)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(absentGatewayHandler(t, identity, false)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			result, err := provider.ReconcileGatewayGraph(context.Background(), absentGatewaySpec(identity, disposition))
 			if disposition == cloud.GraphEnsure {
 				if !errors.Is(err, cloud.ErrOwnershipConflict) {
@@ -166,7 +167,7 @@ func TestAbsentGatewayPreservesDetachedFloatingIPOutsideDeletion(t *testing.T) {
 }
 
 func TestGatewayDeletionDoesNotTreatIncompleteFloatingIPInventoryAsAbsent(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/floatingips" {
 			t.Fatalf("mutation before complete inventory: %s %s", request.Method, request.URL)
@@ -176,12 +177,12 @@ func TestGatewayDeletionDoesNotTreatIncompleteFloatingIPInventoryAsAbsent(t *tes
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		safetyWriteJSON(t, w, map[string]any{
+		openstacktest.WriteJSON(t, w, map[string]any{
 			"floatingips":       []any{detachedGatewayFloatingIP(identity)},
 			"floatingips_links": []map[string]string{{"rel": "next", "href": "http://openstack.test/floatingips?project_id=project-a&marker=owned-fip"}},
 		})
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(absentGatewayHandler(t, identity, false)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(absentGatewayHandler(t, identity, false)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 	_, err := provider.ReconcileGatewayGraph(context.Background(), absentGatewaySpec(identity, cloud.GraphDelete))
 	if category, _ := cloud.ErrorCategoryOf(err); category != cloud.ErrorCategoryRetryableService {
 		t.Fatalf("incomplete inventory error = %v, category %q", err, category)
@@ -191,7 +192,7 @@ func TestGatewayDeletionDoesNotTreatIncompleteFloatingIPInventoryAsAbsent(t *tes
 func TestGatewayGraphPreservesOrDeletesDetachedFloatingIPWithExistingLoadBalancer(t *testing.T) {
 	for _, disposition := range []cloud.GraphDisposition{cloud.GraphPreserve, cloud.GraphDelete} {
 		t.Run(string(disposition), func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
@@ -210,7 +211,7 @@ func TestGatewayGraphPreservesOrDeletesDetachedFloatingIPWithExistingLoadBalance
 				}
 				assertGatewayFloatingIPDiscoveryQuery(t, request)
 				if request.URL.Query().Get("marker") == "" {
-					safetyWriteJSON(t, w, map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{
 						"floatingips":       []any{map[string]string{"id": "foreign-fip", "project_id": "project-a", "description": "another controller", "port_id": "foreign-port"}},
 						"floatingips_links": []map[string]string{{"rel": "next", "href": "http://openstack.test/floatingips?project_id=project-a&marker=foreign-fip"}},
 					})
@@ -218,11 +219,11 @@ func TestGatewayGraphPreservesOrDeletesDetachedFloatingIPWithExistingLoadBalance
 				}
 				item := detachedGatewayFloatingIP(identity)
 				item["description"] += "; controller-version=previous-release"
-				safetyWriteJSON(t, w, map[string]any{"floatingips": []any{item}})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{item}})
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(gatewayWithoutChildrenHandler(t, identity, requests)),
-				Network:      safetyServiceClient(network), ProjectID: "project-a",
+				LoadBalancer: openstacktest.ServiceClient(gatewayWithoutChildrenHandler(t, identity, requests)),
+				Network:      openstacktest.ServiceClient(network), ProjectID: "project-a",
 			}, ProviderConfig{})
 			spec := absentGatewaySpec(identity, disposition)
 			spec.Gateway.Spec.ExternalNetworkID = "external-network"
@@ -254,7 +255,7 @@ func TestGatewayGraphRecoversDetachedFloatingIP(t *testing.T) {
 			name = "lost response"
 		}
 		t.Run(name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			item := recoverableGatewayFloatingIP(identity)
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -266,13 +267,13 @@ func TestGatewayGraphRecoversDetachedFloatingIP(t *testing.T) {
 				case request.Method == http.MethodGet && request.URL.Path == "/floatingips":
 					assertGatewayFloatingIPDiscoveryQuery(t, request)
 					if request.URL.Query().Get("marker") == "" {
-						safetyWriteJSON(t, w, map[string]any{
+						openstacktest.WriteJSON(t, w, map[string]any{
 							"floatingips":       []any{map[string]string{"id": "foreign-fip", "project_id": "project-a", "description": "another controller", "port_id": "foreign-port"}},
 							"floatingips_links": []map[string]string{{"rel": "next", "href": "http://openstack.test/floatingips?project_id=project-a&marker=foreign-fip"}},
 						})
 						return
 					}
-					safetyWriteJSON(t, w, map[string]any{"floatingips": []any{item}})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{item}})
 				case request.Method == http.MethodPut && request.URL.Path == "/floatingips/owned-fip":
 					if requests.count(http.MethodGet, "/lbaas/l7policies/policy-1/rules") != 1 {
 						t.Fatal("restored Floating IP before observing the complete route graph")
@@ -291,12 +292,12 @@ func TestGatewayGraphRecoversDetachedFloatingIP(t *testing.T) {
 						http.Error(w, "response lost after update", http.StatusServiceUnavailable)
 						return
 					}
-					safetyWriteJSON(t, w, map[string]any{"floatingip": item})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingip": item})
 				default:
 					t.Fatalf("unexpected Neutron request: %s %s", request.Method, request.URL)
 				}
 			})
-			clients := ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}
+			clients := ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}
 			spec := floatingIPGraphSpec(identity)
 			result, err := newTestProvider(t, clients, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
 			if (err != nil) != lostResponse || result.Gateway.Outcome.State != cloud.OutcomeProgressing || result.Gateway.State.FloatingIPAddress != "" {
@@ -330,7 +331,7 @@ func TestGatewayGraphDoesNotRestoreFloatingIPBeforeSafeGraph(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			spec := floatingIPGraphSpec(identity)
 			if test.name == "preserved route" || test.name == "deleted address with preserved route" {
@@ -340,18 +341,18 @@ func TestGatewayGraphDoesNotRestoreFloatingIPBeforeSafeGraph(t *testing.T) {
 			octavia := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				if request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1" && (test.name == "pending load balancer" || test.name == "missing VIP port") {
 					requests.record(request)
-					lb := gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+					lb := gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 					if test.name == "pending load balancer" {
 						lb["provisioning_status"] = "PENDING_UPDATE"
 					} else {
 						delete(lb, "vip_port_id")
 					}
-					safetyWriteJSON(t, w, map[string]any{"loadbalancer": lb})
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": lb})
 					return
 				}
 				if test.name == "foreign pool" && request.URL.Path == "/lbaas/pools" {
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{"id": "foreign-pool", "tags": []string{}}}})
+					openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{"id": "foreign-pool", "tags": []string{}}}})
 					return
 				}
 				base.ServeHTTP(w, request)
@@ -372,9 +373,9 @@ func TestGatewayGraphDoesNotRestoreFloatingIPBeforeSafeGraph(t *testing.T) {
 				if test.name == "foreign address on VIP" {
 					items = append(items, map[string]any{"id": "foreign-fip", "project_id": "project-a", "port_id": "vip-port", "fixed_ip_address": "192.0.2.10", "description": "another controller"})
 				}
-				safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(octavia), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(octavia), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			result, err := provider.ReconcileGatewayGraph(context.Background(), spec)
 			if errors.Is(err, cloud.ErrOwnershipConflict) != test.conflict || !test.conflict && err != nil {
 				t.Fatalf("reconcile error = %v, want conflict %t", err, test.conflict)
@@ -392,7 +393,7 @@ func TestGatewayGraphDoesNotRestoreFloatingIPBeforeSafeGraph(t *testing.T) {
 func TestGatewayFloatingIPRecoveryRequiresConditionalUpdates(t *testing.T) {
 	for _, alias := range []string{"standard-attr-revisions", "revision-if-match"} {
 		t.Run(alias, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
@@ -406,9 +407,9 @@ func TestGatewayFloatingIPRecoveryRequiresConditionalUpdates(t *testing.T) {
 				if request.Method != http.MethodGet || request.URL.Path != "/floatingips" {
 					t.Fatalf("recovery without revision support: %s %s", request.Method, request.URL)
 				}
-				safetyWriteJSON(t, w, map[string]any{"floatingips": []any{recoverableGatewayFloatingIP(identity)}})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{recoverableGatewayFloatingIP(identity)}})
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(context.Background(), floatingIPGraphSpec(identity))
 			if category, _ := cloud.ErrorCategoryOf(err); category != cloud.ErrorCategoryDependencyNotReady || len(requests.mutationPaths()) != 0 {
 				t.Fatalf("missing extension error = %v, mutations = %v", err, requests.mutationPaths())
@@ -418,7 +419,7 @@ func TestGatewayFloatingIPRecoveryRequiresConditionalUpdates(t *testing.T) {
 }
 
 func TestGatewayFloatingIPRecoveryReobservesAfterRevisionConflict(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	item := recoverableGatewayFloatingIP(identity)
 	network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -428,7 +429,7 @@ func TestGatewayFloatingIPRecoveryReobservesAfterRevisionConflict(t *testing.T) 
 		}
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/floatingips":
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{item}})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{item}})
 		case request.Method == http.MethodPut && request.URL.Path == "/floatingips/owned-fip":
 			item["port_id"], item["revision_number"] = "another-port", 8
 			w.WriteHeader(http.StatusPreconditionFailed)
@@ -436,7 +437,7 @@ func TestGatewayFloatingIPRecoveryReobservesAfterRevisionConflict(t *testing.T) 
 			t.Fatalf("unexpected Neutron request: %s %s", request.Method, request.URL)
 		}
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 	_, err := provider.ReconcileGatewayGraph(context.Background(), floatingIPGraphSpec(identity))
 	if category, _ := cloud.ErrorCategoryOf(err); category != cloud.ErrorCategoryRetryableService {
 		t.Fatalf("revision conflict category = %q, error %v", category, err)
@@ -448,15 +449,15 @@ func TestGatewayFloatingIPRecoveryReobservesAfterRevisionConflict(t *testing.T) 
 }
 
 func TestGetGatewayReportsDetachedFloatingIPAsPending(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/floatingips" {
 			t.Fatalf("read-only Gateway lookup attempted %s %s", request.Method, request.URL)
 		}
-		safetyWriteJSON(t, w, map[string]any{"floatingips": []any{recoverableGatewayFloatingIP(identity)}})
+		openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{recoverableGatewayFloatingIP(identity)}})
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 	result, found, err := provider.GetGateway(context.Background(), gatewayIdentity(identity.Value()))
 	if err != nil || !found || result.Outcome.State != cloud.OutcomeProgressing || result.State.FloatingIPID != "owned-fip" || result.State.FloatingIPAddress != "" {
 		t.Fatalf("detached Gateway lookup = %#v, %t, %v", result, found, err)
@@ -484,7 +485,7 @@ func serveFloatingIPRevisionExtension(t *testing.T, w http.ResponseWriter, reque
 	t.Helper()
 	for _, alias := range []string{"standard-attr-revisions", "revision-if-match"} {
 		if request.Method == http.MethodGet && request.URL.Path == "/extensions/"+alias {
-			safetyWriteJSON(t, w, map[string]any{"extension": map[string]string{"alias": alias}})
+			openstacktest.WriteJSON(t, w, map[string]any{"extension": map[string]string{"alias": alias}})
 			return true
 		}
 	}
@@ -494,7 +495,7 @@ func serveFloatingIPRevisionExtension(t *testing.T, w http.ResponseWriter, reque
 func TestGatewayGraphRejectsAttachedAndDetachedFloatingIPDuplicates(t *testing.T) {
 	for _, disposition := range []cloud.GraphDisposition{cloud.GraphEnsure, cloud.GraphDelete} {
 		t.Run(string(disposition), func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
@@ -505,17 +506,17 @@ func TestGatewayGraphRejectsAttachedAndDetachedFloatingIPDuplicates(t *testing.T
 				item := detachedGatewayFloatingIP(identity)
 				if request.URL.Query().Get("marker") == "" {
 					item["id"], item["port_id"], item["fixed_ip_address"] = "attached-fip", "vip-port", "192.0.2.10"
-					safetyWriteJSON(t, w, map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{
 						"floatingips":       []any{item},
 						"floatingips_links": []map[string]string{{"rel": "next", "href": "http://openstack.test/floatingips?project_id=project-a&marker=attached-fip"}},
 					})
 					return
 				}
-				safetyWriteJSON(t, w, map[string]any{"floatingips": []any{item}})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{item}})
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(gatewayWithoutChildrenHandler(t, identity, requests)),
-				Network:      safetyServiceClient(network), ProjectID: "project-a",
+				LoadBalancer: openstacktest.ServiceClient(gatewayWithoutChildrenHandler(t, identity, requests)),
+				Network:      openstacktest.ServiceClient(network), ProjectID: "project-a",
 			}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(context.Background(), absentGatewaySpec(identity, disposition))
 			if !errors.Is(err, cloud.ErrOwnershipConflict) || len(requests.mutationPaths()) != 0 {
@@ -527,7 +528,7 @@ func TestGatewayGraphRejectsAttachedAndDetachedFloatingIPDuplicates(t *testing.T
 
 func gatewayWithoutChildrenHandler(t *testing.T, identity Identity, requests *gatewayTransitionRequests) http.Handler {
 	t.Helper()
-	lb := gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+	lb := gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		if request.Method != http.MethodGet {
@@ -535,13 +536,13 @@ func gatewayWithoutChildrenHandler(t *testing.T, identity Identity, requests *ga
 		}
 		switch request.URL.Path {
 		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{lb}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{lb}})
 		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": lb})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": lb})
 		case "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{}})
 		case "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{}})
 		default:
 			t.Fatalf("unexpected Octavia observation: %s %s", request.Method, request.URL)
 		}
@@ -565,9 +566,9 @@ func absentGatewayHandler(t *testing.T, identity Identity, getNotFound bool) htt
 		case "/lbaas/loadbalancers":
 			items := []map[string]any{}
 			if getNotFound {
-				items = append(items, map[string]any{"id": "missing-lb", "project_id": "project-a", "tags": safetyGatewayTags(t, identity, roleLoadBalancer)})
+				items = append(items, map[string]any{"id": "missing-lb", "project_id": "project-a", "tags": openstacktest.LoadBalancerTags(t, identity)})
 			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": items})
 		case "/lbaas/loadbalancers/missing-lb":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -590,7 +591,7 @@ func assertGatewayFloatingIPDiscoveryQuery(t *testing.T, request *http.Request) 
 func TestGatewayFloatingIPRejectsWrongFixedAddress(t *testing.T) {
 	for _, address := range []string{"", "192.0.2.20"} {
 		t.Run("fixed address="+address, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			network := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
@@ -599,9 +600,9 @@ func TestGatewayFloatingIPRejectsWrongFixedAddress(t *testing.T) {
 				}
 				item := recoverableGatewayFloatingIP(identity)
 				item["port_id"], item["fixed_ip_address"] = "vip-port", address
-				safetyWriteJSON(t, w, map[string]any{"floatingips": []any{item}})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{item}})
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			if _, _, err := provider.GetGateway(t.Context(), gatewayIdentity(identity.Value())); !errors.Is(err, cloud.ErrOwnershipConflict) {
 				t.Fatalf("GetGateway error=%v", err)
 			}
@@ -623,7 +624,7 @@ func TestGatewayFloatingIPRejectsWrongFixedAddress(t *testing.T) {
 }
 
 func TestGatewayBootstrapAllocatesFloatingIPAfterListener(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	listenerExists := false
 	base := gatewayWithoutChildrenHandler(t, identity, requests)
@@ -633,16 +634,16 @@ func TestGatewayBootstrapAllocatesFloatingIPAfterListener(t *testing.T) {
 			requests.record(request)
 			listenerExists = true
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1", "project_id": "project-a"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1", "project_id": "project-a"}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners" && listenerExists:
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "project_id": "project-a", "protocol": "HTTP", "protocol_port": 80,
-				"admin_state_up": true, "tags": safetyGatewayTags(t, identity, roleListener),
+				"admin_state_up": true, "tags": openstacktest.ChildTags(t, identity, roleListener),
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		default:
 			base.ServeHTTP(w, request)
 		}
@@ -656,7 +657,7 @@ func TestGatewayBootstrapAllocatesFloatingIPAfterListener(t *testing.T) {
 			if allocated != nil {
 				items = append(items, allocated)
 			}
-			safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 		case request.Method == http.MethodPost && request.URL.Path == "/floatingips":
 			var body map[string]map[string]any
 			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
@@ -668,12 +669,12 @@ func TestGatewayBootstrapAllocatesFloatingIPAfterListener(t *testing.T) {
 			allocated = body["floatingip"]
 			allocated["id"], allocated["project_id"], allocated["floating_ip_address"] = "owned-fip", "project-a", "203.0.113.10"
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"floatingip": allocated})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingip": allocated})
 		default:
 			t.Fatalf("unexpected allocation request: %s %s", request.Method, request.URL)
 		}
 	})
-	clients := ServiceClients{LoadBalancer: safetyServiceClient(octavia), Network: safetyServiceClient(network), ProjectID: "project-a"}
+	clients := ServiceClients{LoadBalancer: openstacktest.ServiceClient(octavia), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}
 	spec := absentGatewaySpec(identity, cloud.GraphEnsure)
 	spec.Gateway.Spec.ExternalNetworkID = "external-network"
 	for attempt := range 3 {
@@ -700,7 +701,7 @@ func TestFloatingIPQuotaRecoveryObservesBeforeAllocatingAgain(t *testing.T) {
 }
 
 func testFloatingIPAllocationRecovery(t *testing.T, loseCreateResponse bool) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	quotaBlocked := true
 	var allocated map[string]any
@@ -714,7 +715,7 @@ func testFloatingIPAllocationRecovery(t *testing.T, loseCreateResponse bool) {
 			if allocated != nil {
 				items = append(items, allocated)
 			}
-			safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 		case request.Method == http.MethodPost && request.URL.Path == "/floatingips":
 			attempts++
 			if allocated != nil {
@@ -722,7 +723,7 @@ func testFloatingIPAllocationRecovery(t *testing.T, loseCreateResponse bool) {
 			}
 			if quotaBlocked {
 				w.WriteHeader(http.StatusConflict)
-				safetyWriteJSON(t, w, map[string]any{"NeutronError": map[string]any{"type": "OverQuota", "message": "private quota details"}})
+				openstacktest.WriteJSON(t, w, map[string]any{"NeutronError": map[string]any{"type": "OverQuota", "message": "private quota details"}})
 				return
 			}
 			var body struct {
@@ -744,12 +745,12 @@ func testFloatingIPAllocationRecovery(t *testing.T, loseCreateResponse bool) {
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"floatingip": allocated})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingip": allocated})
 		default:
 			t.Fatalf("unexpected network mutation during quota recovery: %s %s", request.Method, request.URL)
 		}
 	})
-	clients := ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(network), ProjectID: "project-a"}
+	clients := ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}
 	provider := newTestProvider(t, clients, ProviderConfig{})
 	spec := floatingIPGraphSpec(identity)
 	for retry := range 2 {

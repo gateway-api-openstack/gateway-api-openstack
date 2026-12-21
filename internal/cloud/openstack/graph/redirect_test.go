@@ -25,10 +25,11 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestRedirectGraphLifecyclePreservesOtherListener(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 	first := spec.Routes[0].Spec.Rules[0]
@@ -113,7 +114,7 @@ func TestRedirectGraphLifecyclePreservesOtherListener(t *testing.T) {
 }
 
 func TestRedirectRulesShareListenerAndPreserveOrder(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := completeGraphSpec(identity)
 	route := &spec.Routes[0].Spec
 	route.Gateway = cloud.GatewayState{}
@@ -175,14 +176,14 @@ func TestRedirectGraphRejectsUnsupportedInputsBeforeMutation(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			spec := completeGraphSpec(identity)
 			setRuleRedirect(&spec.Routes[0].Spec.Rules[0], "http://new.example.test", http.StatusFound)
 			if test.change != nil {
 				test.change(&spec)
 			}
 			server := newKeyedGraphServer(t, identity)
-			client := safetyServiceClient(server)
+			client := openstacktest.ServiceClient(server)
 			client.Microversion = test.version
 			provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(t.Context(), spec)
@@ -197,7 +198,7 @@ func TestRedirectGraphRejectsUnsupportedInputsBeforeMutation(t *testing.T) {
 func TestRedirectGraphRejectsForeignPolicyBeforeRepairOrDeletion(t *testing.T) {
 	for _, field := range []string{"project_id", "redirect_pool_id"} {
 		t.Run(field, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			spec := completeGraphSpec(identity)
 			spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 			setRuleRedirect(&spec.Routes[0].Spec.Rules[0], "http://new.example.test", http.StatusFound)
@@ -208,7 +209,7 @@ func TestRedirectGraphRejectsForeignPolicyBeforeRepairOrDeletion(t *testing.T) {
 				break
 			}
 			mutations := server.mutations
-			client := safetyServiceClient(server)
+			client := openstacktest.ServiceClient(server)
 			client.Microversion = "2.9"
 			provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 			for _, disposition := range []cloud.GraphDisposition{cloud.GraphEnsure, cloud.GraphDelete} {
@@ -226,7 +227,7 @@ func TestRedirectGraphRejectsForeignPolicyBeforeRepairOrDeletion(t *testing.T) {
 }
 
 func TestRedirectGraphRejectsMixedPreservedActions(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := multipleRouteSpec(identity)
 	for i := range spec.Routes {
 		spec.Routes[i].Spec.Gateway = cloud.GatewayState{}
@@ -236,7 +237,7 @@ func TestRedirectGraphRejectsMixedPreservedActions(t *testing.T) {
 	spec.Routes[1].Disposition = cloud.GraphPreserve
 	setRuleRedirect(&spec.Routes[0].Spec.Rules[0], "http://new.example.test", http.StatusFound)
 	mutations := server.mutations
-	client := safetyServiceClient(server)
+	client := openstacktest.ServiceClient(server)
 	client.Microversion = "2.9"
 	provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 	_, err := provider.ReconcileGatewayGraph(t.Context(), spec)
@@ -261,7 +262,7 @@ func TestHTTPRedirectCapabilityUsesConfiguredMicroversion(t *testing.T) {
 		{version: "not-a-version"},
 	} {
 		t.Run(test.version, func(t *testing.T) {
-			client := safetyServiceClient(http.NotFoundHandler())
+			client := openstacktest.ServiceClient(http.NotFoundHandler())
 			client.Microversion = test.version
 			provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 			if got := provider.SupportsHTTPRedirects(); got != test.supported {

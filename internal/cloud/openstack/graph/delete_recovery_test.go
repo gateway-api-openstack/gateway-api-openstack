@@ -23,11 +23,12 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestDeleteGatewayRevalidatesLoadBalancerAfterGet(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	managedTags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	managedTags := openstacktest.LoadBalancerTags(t, identity)
 	tests := []struct {
 		name               string
 		getID              string
@@ -69,12 +70,12 @@ func TestDeleteGatewayRevalidatesLoadBalancerAfterGet(t *testing.T) {
 				}
 				switch request.URL.Path {
 				case "/lbaas/loadbalancers":
-					safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{map[string]any{
 						"id": "load-balancer-1", "project_id": "project-a",
 						"vip_port_id": "vip-port", "tags": managedTags,
 					}}})
 				case "/lbaas/loadbalancers/load-balancer-1":
-					safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
 						"id": test.getID, "project_id": test.getProjectID,
 						"vip_port_id": "vip-port", "tags": test.getTags,
 						"provisioning_status": test.provisioningStatus,
@@ -85,7 +86,7 @@ func TestDeleteGatewayRevalidatesLoadBalancerAfterGet(t *testing.T) {
 				}
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(handler),
+				LoadBalancer: openstacktest.ServiceClient(handler),
 				ProjectID:    "project-a",
 			}, ProviderConfig{})
 
@@ -101,23 +102,23 @@ func TestDeleteGatewayRevalidatesLoadBalancerAfterGet(t *testing.T) {
 }
 
 func TestDeleteGatewayValidatesEverySubplanBeforeMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
 	graphHandler := safetyGatewayGraphHandler(t, identity, "member", newSafetyRequestLog())
 	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		default:
 			graphHandler.ServeHTTP(w, request)
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -131,7 +132,7 @@ func TestDeleteGatewayValidatesEverySubplanBeforeMutation(t *testing.T) {
 }
 
 func TestBuildGatewayDeletionPlanValidatesProjectsAndParents(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	tests := []struct {
 		name   string
 		target string
@@ -153,7 +154,7 @@ func TestBuildGatewayDeletionPlanValidatesProjectsAndParents(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(deletionValidationHandler(t, identity, test.target, test.mutate)),
+				LoadBalancer: openstacktest.ServiceClient(deletionValidationHandler(t, identity, test.target, test.mutate)),
 				ProjectID:    "project-a",
 			}, ProviderConfig{})
 
@@ -174,12 +175,12 @@ func setDeletionTestField(key string, value any) func(map[string]any) {
 func deletionValidationHandler(t *testing.T, identity Identity, target string, mutate func(map[string]any)) http.Handler {
 	t.Helper()
 	tags := map[string][]string{
-		"listener": safetyGatewayTags(t, identity, roleListener),
-		"policy":   safetyRouteTags(t, identity, rolePolicyExact),
-		"rule":     safetyRouteTags(t, identity, roleRulePath),
-		"pool":     safetyRouteTags(t, identity, rolePool),
-		"member":   safetyRouteTags(t, identity, roleMember),
-		"monitor":  safetyRouteTags(t, identity, roleMonitor),
+		"listener": openstacktest.ChildTags(t, identity, roleListener),
+		"policy":   openstacktest.ChildTags(t, identity, rolePolicyExact),
+		"rule":     openstacktest.ChildTags(t, identity, roleRulePath),
+		"pool":     openstacktest.ChildTags(t, identity, rolePool),
+		"member":   openstacktest.ChildTags(t, identity, roleMember),
+		"monitor":  openstacktest.ChildTags(t, identity, roleMonitor),
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -233,6 +234,6 @@ func deletionValidationHandler(t *testing.T, identity Identity, target string, m
 		if resource == target {
 			mutate(item)
 		}
-		safetyWriteJSON(t, w, map[string]any{collection: []any{item}})
+		openstacktest.WriteJSON(t, w, map[string]any{collection: []any{item}})
 	})
 }

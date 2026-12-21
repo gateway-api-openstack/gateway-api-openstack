@@ -19,7 +19,6 @@ package clients
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -239,27 +238,15 @@ func (roundTrip testRoundTripper) RoundTrip(request *http.Request) (*http.Respon
 	return roundTrip(request)
 }
 
-func safetyServiceClient(handler http.Handler) *gophercloud.ServiceClient {
-	return openstacktest.ServiceClient(handler)
-}
-
-func safetyWriteJSON(t *testing.T, writer http.ResponseWriter, value any) {
-	t.Helper()
-	writer.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(writer).Encode(value); err != nil {
-		t.Fatalf("encode JSON response: %v", err)
-	}
-}
-
 func TestAuthenticatedProjectIDUsesValidatedTokenResult(t *testing.T) {
-	identityClient := safetyServiceClient(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	identityClient := openstacktest.ServiceClient(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/auth/tokens" {
 			t.Errorf("unexpected token validation request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
 			return
 		}
 		w.Header().Set("X-Subject-Token", "validated-token")
-		safetyWriteJSON(t, w, map[string]any{"token": map[string]any{"project": map[string]string{"id": "project-from-token"}}})
+		openstacktest.WriteJSON(t, w, map[string]any{"token": map[string]any{"project": map[string]string{"id": "project-from-token"}}})
 	}))
 	result := tokensv3.Get(context.Background(), identityClient, "input-token")
 	provider := &gophercloud.ProviderClient{}
