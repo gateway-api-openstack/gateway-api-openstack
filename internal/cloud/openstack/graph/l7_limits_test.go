@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestGraphRejectsUnrepresentableMatchesBeforeCloudReads(t *testing.T) {
@@ -45,13 +46,13 @@ func TestGraphRejectsUnrepresentableMatchesBeforeCloudReads(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			spec := completeGraphSpec(safetyTestIdentity(t))
+			spec := completeGraphSpec(openstacktest.Identity(t))
 			test.change(&spec.Routes[0].Spec.Rules[0].Matches[0])
 			rejectRequest := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 				t.Errorf("cloud request for an unrepresentable graph: %s %s", request.Method, request.URL)
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(rejectRequest), Network: safetyServiceClient(rejectRequest), ProjectID: "project-a",
+				LoadBalancer: openstacktest.ServiceClient(rejectRequest), Network: openstacktest.ServiceClient(rejectRequest), ProjectID: "project-a",
 			}, ProviderConfig{})
 			if _, err := provider.ReconcileGatewayGraph(context.Background(), spec); !errors.Is(err, cloud.ErrTerminalValidation) {
 				t.Fatalf("validation error=%v, want terminal validation", err)

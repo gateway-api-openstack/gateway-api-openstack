@@ -43,7 +43,7 @@ func TestRequestMetricsRecordsRequestsDurationsAndMutations(t *testing.T) {
 	if got := gatheredCounterValue(t, registry, mutationsMetricName, mutationLabels); got != 1 {
 		t.Fatalf("mutation counter before completion = %v, want 1", got)
 	}
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, mutationLabels); got != 1 {
+	if got := inFlightMutations(t, registry, mutationLabels); got != 1 {
 		t.Fatalf("in-flight mutations before completion = %v, want 1", got)
 	}
 	requestMetrics.ObserveRequest(clients.RequestObservation{
@@ -60,7 +60,7 @@ func TestRequestMetricsRecordsRequestsDurationsAndMutations(t *testing.T) {
 	if got := gatheredCounterValue(t, registry, mutationsMetricName, mutationLabels); got != 1 {
 		t.Fatalf("mutation counter = %v, want 1", got)
 	}
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, mutationLabels); got != 0 {
+	if got := inFlightMutations(t, registry, mutationLabels); got != 0 {
 		t.Fatalf("in-flight mutations after completion = %v, want 0", got)
 	}
 
@@ -143,7 +143,7 @@ func TestRequestMetricsBoundsUnexpectedObservationValues(t *testing.T) {
 	if got := gatheredCounterValue(t, registry, mutationsMetricName, mutationLabels); got != 1 {
 		t.Fatalf("bounded mutation counter = %v, want 1", got)
 	}
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, mutationLabels); got != 0 {
+	if got := inFlightMutations(t, registry, mutationLabels); got != 0 {
 		t.Fatalf("bounded in-flight mutations = %v, want 0", got)
 	}
 
@@ -180,7 +180,7 @@ func TestRequestMetricsDoesNotCountKeystoneAsMutation(t *testing.T) {
 	if got := gatheredCounterValue(t, registry, mutationsMetricName, labels); got != 0 {
 		t.Fatalf("Keystone mutation counter = %v, want 0", got)
 	}
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, labels); got != 0 {
+	if got := inFlightMutations(t, registry, labels); got != 0 {
 		t.Fatalf("Keystone in-flight mutations = %v, want 0", got)
 	}
 }
@@ -218,7 +218,7 @@ func TestRequestMetricsCountsUnknownMutation(t *testing.T) {
 	if got := gatheredCounterValue(t, registry, mutationsMetricName, labels); got != 1 {
 		t.Fatalf("unknown mutation counter = %v, want 1", got)
 	}
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, labels); got != 1 {
+	if got := inFlightMutations(t, registry, labels); got != 1 {
 		t.Fatalf("unknown in-flight mutations = %v, want 1", got)
 	}
 	requestMetrics.ObserveRequest(clients.RequestObservation{
@@ -226,7 +226,7 @@ func TestRequestMetricsCountsUnknownMutation(t *testing.T) {
 		Method:      clients.RequestMethodPatch,
 		StatusClass: clients.RequestStatusClassError,
 	})
-	if got := gatheredGaugeValue(t, registry, inFlightMetricName, labels); got != 0 {
+	if got := inFlightMutations(t, registry, labels); got != 0 {
 		t.Fatalf("unknown in-flight mutations after completion = %v, want 0", got)
 	}
 }
@@ -292,14 +292,13 @@ func gatheredCounterValue(
 	return value
 }
 
-func gatheredGaugeValue(
+func inFlightMutations(
 	t *testing.T,
 	gatherer prometheus.Gatherer,
-	metricName string,
 	wantLabels map[string]string,
 ) float64 {
 	t.Helper()
-	value, _ := gatheredMetricValue(t, gatherer, metricName, wantLabels, "gauge")
+	value, _ := gatheredMetricValue(t, gatherer, inFlightMetricName, wantLabels, "gauge")
 	return value
 }
 

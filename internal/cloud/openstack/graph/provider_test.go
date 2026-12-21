@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2"
 )
 
@@ -50,12 +51,12 @@ func TestProviderIdentityRequiresAuthenticatedProject(t *testing.T) {
 }
 
 func TestEnsureGatewayClassifiesGophercloudFailure(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 

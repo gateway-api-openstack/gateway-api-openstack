@@ -27,47 +27,60 @@ import (
 	"time"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
-func TestEnsureGatewayRepairsDisabledLoadBalancerFirst(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := gatewayDriftHandler(t, requests, tags, listenerTags, false, []any{map[string]any{
-		"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
-		"admin_state_up": true, "tags": listenerTags,
-	}})
-	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(emptyFloatingIPHandler(t, requests)),
-		ProjectID:    "project-a",
-	}, ProviderConfig{PollInterval: 7 * time.Second})
+func TestEnsureGatewayRepairsDisabledResource(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		loadBalancerUp, listenerUp bool
+		path                       string
+	}{
+		{name: "load balancer", listenerUp: true, path: "/lbaas/loadbalancers/load-balancer-1"},
+		{name: "listener", loadBalancerUp: true, path: "/lbaas/listeners/listener-1"},
+		{name: "both disabled, listener first", path: "/lbaas/listeners/listener-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := openstacktest.Identity(t)
+			tags := openstacktest.LoadBalancerTags(t, identity)
+			listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+			requests := &gatewayTransitionRequests{}
+			loadBalancerHandler := gatewayDriftHandler(t, requests, tags, listenerTags, tc.loadBalancerUp, []any{map[string]any{
+				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
+				"admin_state_up": tc.listenerUp, "tags": listenerTags,
+			}})
+			provider := newTestProvider(t, ServiceClients{
+				LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+				Network:      openstacktest.ServiceClient(emptyFloatingIPHandler(t, requests)),
+				ProjectID:    "project-a",
+			}, ProviderConfig{PollInterval: 7 * time.Second})
 
-	result, err := provider.EnsureGateway(context.Background(), gatewayTransitionSpec(identity))
-	if err != nil {
-		t.Fatalf("EnsureGateway() error = %v", err)
-	}
-	if result.Outcome.State != cloud.OutcomeProgressing || result.Outcome.RequeueAfter != 7*time.Second {
-		t.Fatalf("EnsureGateway() outcome = %#v, want Progressing after 7s", result.Outcome)
-	}
-	want := []string{"/lbaas/loadbalancers/load-balancer-1"}
-	if got := requests.mutationPaths(); !slices.Equal(got, want) {
-		t.Fatalf("mutating requests = %v, want %v", got, want)
+			result, err := provider.EnsureGateway(context.Background(), gatewayTransitionSpec(identity))
+			if err != nil {
+				t.Fatalf("EnsureGateway() error = %v", err)
+			}
+			if result.Outcome.State != cloud.OutcomeProgressing || result.Outcome.RequeueAfter != 7*time.Second {
+				t.Fatalf("EnsureGateway() outcome = %#v, want Progressing after 7s", result.Outcome)
+			}
+			want := []string{tc.path}
+			if got := requests.mutationPaths(); !slices.Equal(got, want) {
+				t.Fatalf("mutating requests = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
 func TestEnsureGatewayDoesNotEnableLoadBalancerWithInvalidListener(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, false, []any{map[string]any{
 		"id": "listener-1", "protocol": "TCP", "protocol_port": 80,
 		"admin_state_up": true, "tags": listenerTags,
 	}})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -81,9 +94,9 @@ func TestEnsureGatewayDoesNotEnableLoadBalancerWithInvalidListener(t *testing.T)
 }
 
 func TestEnsureGatewayDoesNotEnableLoadBalancerWithForeignFloatingIP(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, false, []any{map[string]any{
 		"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
@@ -92,7 +105,7 @@ func TestEnsureGatewayDoesNotEnableLoadBalancerWithForeignFloatingIP(t *testing.
 	networkHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		if request.Method == http.MethodGet && request.URL.Path == "/floatingips" {
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{map[string]any{
 				"id": "foreign-floating-ip", "project_id": "project-a", "port_id": "vip-port", "fixed_ip_address": "192.0.2.10",
 				"description": "owned by another controller",
 			}}})
@@ -102,8 +115,8 @@ func TestEnsureGatewayDoesNotEnableLoadBalancerWithForeignFloatingIP(t *testing.
 		http.Error(w, "unexpected request", http.StatusNotFound)
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -117,8 +130,8 @@ func TestEnsureGatewayDoesNotEnableLoadBalancerWithForeignFloatingIP(t *testing.
 }
 
 func TestEnsureGatewayDoesNotRepairBeforeGraphValidation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	tags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
 	disabled := gatewayTransitionLoadBalancer(tags, "ACTIVE")
 	disabled["admin_state_up"] = false
@@ -127,15 +140,15 @@ func TestEnsureGatewayDoesNotRepairBeforeGraphValidation(t *testing.T) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{disabled}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{disabled}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": disabled})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": disabled})
 		default:
 			foreignGraph.ServeHTTP(w, request)
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -166,10 +179,10 @@ func TestEnsureGatewayDefersAdministrativeRepairToBoundRoute(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
-			loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-			listenerTags := safetyGatewayTags(t, identity, roleListener)
-			poolTags := safetyRouteTags(t, identity, rolePool)
+			identity := openstacktest.Identity(t)
+			loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+			listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+			poolTags := openstacktest.ChildTags(t, identity, rolePool)
 			requests := &gatewayTransitionRequests{}
 			baseHandler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, test.loadBalancerAdmin, []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
@@ -179,22 +192,22 @@ func TestEnsureGatewayDefersAdministrativeRepairToBoundRoute(t *testing.T) {
 				switch {
 				case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 						"id": "pool-1", "tags": poolTags,
 					}}})
 				case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 				case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"members": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"members": []any{}})
 				default:
 					baseHandler.ServeHTTP(w, request)
 				}
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(handler),
-				Network:      safetyServiceClient(emptyFloatingIPHandler(t, requests)),
+				LoadBalancer: openstacktest.ServiceClient(handler),
+				Network:      openstacktest.ServiceClient(emptyFloatingIPHandler(t, requests)),
 				ProjectID:    "project-a",
 			}, ProviderConfig{PollInterval: 7 * time.Second})
 
@@ -224,16 +237,16 @@ func TestGetGatewayWaitsForAdministrativelyDisabledResources(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
-			loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-			listenerTags := safetyGatewayTags(t, identity, roleListener)
+			identity := openstacktest.Identity(t)
+			loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+			listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 			requests := &gatewayTransitionRequests{}
 			handler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, test.loadBalancerAdmin, []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
 				"admin_state_up": test.listenerAdmin, "tags": listenerTags,
 			}})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(handler),
+				LoadBalancer: openstacktest.ServiceClient(handler),
 				ProjectID:    "project-a",
 			}, ProviderConfig{PollInterval: 7 * time.Second})
 
@@ -252,43 +265,15 @@ func TestGetGatewayWaitsForAdministrativelyDisabledResources(t *testing.T) {
 	}
 }
 
-func TestEnsureGatewayRepairsDisabledListenerFirst(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, true, []any{map[string]any{
-		"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
-		"admin_state_up": false, "tags": listenerTags,
-	}})
-	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(emptyFloatingIPHandler(t, requests)),
-		ProjectID:    "project-a",
-	}, ProviderConfig{PollInterval: 7 * time.Second})
-
-	result, err := provider.EnsureGateway(context.Background(), gatewayTransitionSpec(identity))
-	if err != nil {
-		t.Fatalf("EnsureGateway() error = %v", err)
-	}
-	if result.Outcome.State != cloud.OutcomeProgressing || result.Outcome.RequeueAfter != 7*time.Second {
-		t.Fatalf("EnsureGateway() outcome = %#v, want Progressing after 7s", result.Outcome)
-	}
-	want := []string{"/lbaas/listeners/listener-1"}
-	if got := requests.mutationPaths(); !slices.Equal(got, want) {
-		t.Fatalf("mutating requests = %v, want %v", got, want)
-	}
-}
-
 func TestEnsureGatewayRecreatesDeletedListener(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := gatewayDriftHandler(t, requests, loadBalancerTags, listenerTags, true, nil)
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(emptyFloatingIPHandler(t, requests)),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(emptyFloatingIPHandler(t, requests)),
 		ProjectID:    "project-a",
 	}, ProviderConfig{PollInterval: 7 * time.Second})
 
@@ -306,16 +291,16 @@ func TestEnsureGatewayRecreatesDeletedListener(t *testing.T) {
 }
 
 func TestEnsureGatewayCreatesOneResourcePerTransition(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/loadbalancers":
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
 				"id": "load-balancer-1", "project_id": "project-a",
 			}})
 		default:
@@ -324,7 +309,7 @@ func TestEnsureGatewayCreatesOneResourcePerTransition(t *testing.T) {
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: 7 * time.Second})
 
@@ -344,25 +329,12 @@ func TestEnsureGatewayCreatesOneResourcePerTransition(t *testing.T) {
 }
 
 func TestEnsureGatewayPendingReturnsWithoutMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	tags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.record(request)
-		switch request.URL.Path {
-		case "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{}})
-		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(tags, "PENDING_UPDATE")}})
-		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(tags, "PENDING_UPDATE")})
-		default:
-			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})
+	loadBalancerHandler := loadBalancerStatusHandler(t, requests, tags, "PENDING_UPDATE")
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: time.Hour})
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
@@ -384,23 +356,12 @@ func TestEnsureGatewayPendingReturnsWithoutMutation(t *testing.T) {
 }
 
 func TestEnsureGatewayErrorStatusReturnsTypedFailure(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	tags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.record(request)
-		switch request.URL.Path {
-		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(tags, "ERROR")}})
-		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(tags, "ERROR")})
-		default:
-			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})
+	loadBalancerHandler := loadBalancerStatusHandler(t, requests, tags, "ERROR")
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -417,51 +378,51 @@ func TestEnsureGatewayErrorStatusReturnsTypedFailure(t *testing.T) {
 	}
 }
 
-func TestDeleteGatewayPendingReturnsWithoutMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.record(request)
-		switch request.URL.Path {
-		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(tags, "PENDING_DELETE")}})
-		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(tags, "PENDING_DELETE")})
-		default:
-			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})
-	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		ProjectID:    "project-a",
-	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: 11 * time.Second})
+func TestDeletionWaitsForPendingLoadBalancer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		remove   func(*Provider, context.Context, cloud.Identity) (cloud.Outcome, error)
+		interval time.Duration
+	}{
+		{"gateway", (*Provider).DeleteGateway, 11 * time.Second},
+		{"route", (*Provider).DeleteRoute, 13 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := openstacktest.Identity(t)
+			tags := openstacktest.LoadBalancerTags(t, identity)
+			requests := &gatewayTransitionRequests{}
+			loadBalancerHandler := loadBalancerStatusHandler(t, requests, tags, "PENDING_DELETE")
+			provider := newTestProvider(t, ServiceClients{
+				LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+				ProjectID:    "project-a",
+			}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: tc.interval})
 
-	outcome, err := provider.DeleteGateway(context.Background(), identity.Value())
-	if err != nil {
-		t.Fatalf("DeleteGateway() error = %v", err)
-	}
-	if outcome.State != cloud.OutcomeProgressing || outcome.RequeueAfter != 11*time.Second {
-		t.Fatalf("DeleteGateway() outcome = %#v, want Progressing after 11s", outcome)
-	}
-	if got := requests.mutationPaths(); len(got) != 0 {
-		t.Fatalf("mutating requests while load balancer is pending = %v, want none", got)
+			outcome, err := tc.remove(provider, t.Context(), identity.Value())
+			if err != nil {
+				t.Fatalf("delete error = %v", err)
+			}
+			if outcome.State != cloud.OutcomeProgressing || outcome.RequeueAfter != tc.interval {
+				t.Fatalf("delete outcome = %#v, want Progressing after %s", outcome, tc.interval)
+			}
+			if got := requests.mutationPaths(); len(got) != 0 {
+				t.Fatalf("mutating requests while load balancer is pending = %v, want none", got)
+			}
+		})
 	}
 }
 
 func TestDeleteGatewayExecutesOnlyFirstValidatedStep(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
 	graphHandler := safetyGatewayGraphHandler(t, identity, "", newSafetyRequestLog())
 	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		case request.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -471,15 +432,15 @@ func TestDeleteGatewayExecutesOnlyFirstValidatedStep(t *testing.T) {
 	networkHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		if request.Method == http.MethodGet && request.URL.Path == "/floatingips" {
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{}})
 			return
 		}
 		t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 		http.Error(w, "unexpected request", http.StatusNotFound)
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{PollInterval: 5 * time.Second})
 
@@ -521,6 +482,38 @@ func gatewayTransitionLoadBalancer(tags []string, provisioningStatus string) map
 	}
 }
 
+func loadBalancerStatusHandler(t *testing.T, requests *gatewayTransitionRequests, tags []string, status string) http.Handler {
+	t.Helper()
+	loadBalancer := gatewayTransitionLoadBalancer(tags, status)
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.record(request)
+		switch {
+		case status == "PENDING_UPDATE" && request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{}})
+		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
+		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
+		default:
+			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	})
+}
+
+func requireAdminStateUp(t *testing.T, request *http.Request, resource string) {
+	t.Helper()
+	var body map[string]struct {
+		AdminStateUp *bool `json:"admin_state_up"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+		t.Fatalf("decode %s update: %v", resource, err)
+	}
+	if up := body[resource].AdminStateUp; up == nil || !*up {
+		t.Fatalf("%s update = %#v, want admin_state_up true", resource, body)
+	}
+}
+
 func gatewayDriftHandler(
 	t *testing.T,
 	requests *gatewayTransitionRequests,
@@ -539,41 +532,21 @@ func gatewayDriftHandler(
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": listenerItems})
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": listenerItems})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			var body struct {
-				LoadBalancer struct {
-					AdminStateUp *bool `json:"admin_state_up"`
-				} `json:"loadbalancer"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Fatalf("decode load balancer update: %v", err)
-			}
-			if body.LoadBalancer.AdminStateUp == nil || !*body.LoadBalancer.AdminStateUp {
-				t.Fatalf("load balancer update = %#v, want admin_state_up true", body.LoadBalancer)
-			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1", "admin_state_up": true}})
+			requireAdminStateUp(t, request, "loadbalancer")
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1", "admin_state_up": true}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/listeners/listener-1":
-			var body struct {
-				Listener struct {
-					AdminStateUp *bool `json:"admin_state_up"`
-				} `json:"listener"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Fatalf("decode listener update: %v", err)
-			}
-			if body.Listener.AdminStateUp == nil || !*body.Listener.AdminStateUp {
-				t.Fatalf("listener update = %#v, want admin_state_up true", body.Listener)
-			}
-			safetyWriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1", "admin_state_up": true}})
+			requireAdminStateUp(t, request, "listener")
+			openstacktest.WriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1", "admin_state_up": true}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/listeners":
 			var body struct {
 				Listener struct {
@@ -593,7 +566,7 @@ func gatewayDriftHandler(
 				t.Fatalf("listener create = %#v, want enabled HTTP listener on port 80", body.Listener)
 			}
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
