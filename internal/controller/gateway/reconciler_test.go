@@ -31,6 +31,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayReconcileProgramsAddressAndConditions(t *testing.T) {
@@ -103,7 +104,7 @@ func TestGatewayInvalidSpecCleanupPreservesTopologyForRecovery(t *testing.T) {
 	cfg := testConfig()
 	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "openstack"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: cfg.ControllerName}}
 	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: gatewayBindingAnnotations(cfg)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: controllertest.GatewayBindingAnnotations(cfg)},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
 			Listeners:        []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443}},
@@ -164,7 +165,7 @@ func TestGatewayInvalidSpecPublishesStatusBeforeCleanupRetry(t *testing.T) {
 	cfg := testConfig()
 	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "openstack"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: cfg.ControllerName}}
 	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: gatewayBindingAnnotations(cfg)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: controllertest.GatewayBindingAnnotations(cfg)},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
 			Listeners:        []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443}},
@@ -204,7 +205,7 @@ func TestGatewayClassHandoffCleansControllerResources(t *testing.T) {
 	cfg := testConfig()
 	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "other"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: "other.example/controller"}}
 	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: gatewayBindingAnnotations(cfg)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-uid", Finalizers: []string{cfg.GatewayFinalizer()}, Annotations: controllertest.GatewayBindingAnnotations(cfg)},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "other",
 			Listeners:        []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}},
@@ -236,7 +237,7 @@ func TestGatewayListenerPortChangePreservesLoadBalancerAndTopology(t *testing.T)
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "default", Name: "edge", UID: "gateway-uid",
 			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg),
+			Annotations: controllertest.GatewayBindingAnnotations(cfg),
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
@@ -334,7 +335,7 @@ func TestGatewayOpenStackFailurePreservesAttachedRouteCount(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "default", Name: "edge", UID: "gateway-uid", Generation: 1,
 			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg),
+			Annotations: controllertest.GatewayBindingAnnotations(cfg),
 		},
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: "openstack", Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}}},
 	}
@@ -481,22 +482,5 @@ func TestGatewayInvalidAllowedRouteKindsSetsResolvedRefs(t *testing.T) {
 }
 
 func programmedTestGateway(cfg Config) *gatewayv1.Gateway {
-	return &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default", Name: "edge", UID: "gateway-uid", Generation: 1,
-			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg),
-		},
-		Spec: gatewayv1.GatewaySpec{
-			GatewayClassName: "openstack",
-			Listeners:        []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}},
-		},
-		Status: gatewayv1.GatewayStatus{Conditions: []metav1.Condition{{
-			Type:               string(gatewayv1.GatewayConditionProgrammed),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: 1,
-			Reason:             string(gatewayv1.GatewayReasonProgrammed),
-			LastTransitionTime: metav1.Now(),
-		}}},
-	}
+	return controllertest.ProgrammedGateway(cfg)
 }

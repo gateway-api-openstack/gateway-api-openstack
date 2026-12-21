@@ -19,18 +19,16 @@ package gateway
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayconsts "sigs.k8s.io/gateway-api/pkg/consts"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayMutationBoundaryChecksLiveGatewayAPIVersion(t *testing.T) {
@@ -41,7 +39,7 @@ func TestGatewayMutationBoundaryChecksLiveGatewayAPIVersion(t *testing.T) {
 	}
 	gateway := programmedTestGateway(cfg)
 	cachedClient := indexedFakeClientBuilder(testScheme(t), cfg).WithObjects(gatewayClass, gateway).Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client:    cachedClient,
@@ -77,7 +75,7 @@ func TestGatewayReconcileChecksLiveVersionBeforeBinding(t *testing.T) {
 		WithStatusSubresource(gateway).
 		WithObjects(gatewayClass, gateway).
 		Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -117,7 +115,7 @@ func TestGatewayReconcileChecksLiveVersionBeforeReplacementCleanup(t *testing.T)
 		WithStatusSubresource(gateway).
 		WithObjects(gatewayClass, gateway).
 		Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -161,11 +159,7 @@ func TestGatewayCleanupRechecksControllerHandoffWithSupportedBundle(t *testing.T
 		WithStatusSubresource(gateway).
 		WithObjects(cachedClass, gateway).
 		Build()
-	liveReader := &unsupportedGatewayAPIVersionReader{
-		Client:        cachedClient,
-		gatewayClass:  liveClass,
-		useClientCRDs: true,
-	}
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, GatewayClass: liveClass}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -202,9 +196,7 @@ func TestGatewayBindingChecksLiveControllerOwnership(t *testing.T) {
 		WithStatusSubresource(gateway).
 		WithObjects(cachedClass, gateway).
 		Build()
-	liveReader := &unsupportedGatewayAPIVersionReader{
-		Client: kubeClient, gatewayClass: liveClass, useClientCRDs: true,
-	}
+	liveReader := &controllertest.VersionReader{Reader: kubeClient, GatewayClass: liveClass}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
 		Coordinator: &graph.Coordinator{}, Config: cfg,
@@ -237,9 +229,7 @@ func TestGatewayProviderMutationRechecksControllerOwnership(t *testing.T) {
 	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithObjects(gatewayClass, gateway).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: gatewayClass.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -266,7 +256,7 @@ func TestGatewayProviderMutationRechecksBinding(t *testing.T) {
 	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithObjects(gatewayClass, gateway).
 		Build()
-	liveReader := &gatewayBindingFlipReader{Client: kubeClient, afterFirst: changedGateway}
+	liveReader := &controllertest.GatewayAfterFirstRead{Reader: kubeClient, Gateway: changedGateway}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -299,9 +289,7 @@ func TestGatewayBindingMutationRechecksControllerOwnership(t *testing.T) {
 	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithObjects(gatewayClass, gateway).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: gatewayClass.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
 		Coordinator: &graph.Coordinator{}, Config: cfg,
@@ -317,119 +305,4 @@ func TestGatewayBindingMutationRechecksControllerOwnership(t *testing.T) {
 	if controller.GatewayHasControllerBinding(cfg, &got) {
 		t.Fatal("Gateway received a binding after live controller handoff")
 	}
-}
-
-func unsupportedGatewayAPICRDs() []client.Object {
-	definitions := supportedGatewayAPICRDs()
-	for _, definition := range definitions {
-		if definition.GetName() == "httproutes.gateway.networking.k8s.io" {
-			definition.SetAnnotations(map[string]string{gatewayconsts.BundleVersionAnnotation: "v1.5.0"})
-		}
-	}
-	return definitions
-}
-
-type gatewayClassFlipReader struct {
-	client.Client
-	mu         sync.Mutex
-	className  string
-	classGets  int
-	afterFirst *gatewayv1.GatewayClass
-}
-
-type gatewayBindingFlipReader struct {
-	client.Client
-	mu          sync.Mutex
-	gatewayGets int
-	afterFirst  *gatewayv1.Gateway
-}
-
-func (r *gatewayBindingFlipReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	if gateway, ok := object.(*gatewayv1.Gateway); ok && key == client.ObjectKeyFromObject(r.afterFirst) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.gatewayGets++
-		if r.gatewayGets > 1 {
-			r.afterFirst.DeepCopyInto(gateway)
-			return nil
-		}
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
-func (r *gatewayClassFlipReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	if gatewayClass, ok := object.(*gatewayv1.GatewayClass); ok && key.Name == r.className {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.classGets++
-		if r.classGets > 1 {
-			r.afterFirst.DeepCopyInto(gatewayClass)
-			return nil
-		}
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
-type unsupportedGatewayAPIVersionReader struct {
-	client.Client
-	gatewayClass  *gatewayv1.GatewayClass
-	useClientCRDs bool
-}
-
-func (r *unsupportedGatewayAPIVersionReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	gatewayClass, ok := object.(*gatewayv1.GatewayClass)
-	if ok && r.gatewayClass != nil && key.Name == r.gatewayClass.Name {
-		r.gatewayClass.DeepCopyInto(gatewayClass)
-		return nil
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
-func (r *unsupportedGatewayAPIVersionReader) List(
-	ctx context.Context,
-	list client.ObjectList,
-	opts ...client.ListOption,
-) error {
-	definitions, ok := list.(*apiextensionsv1.CustomResourceDefinitionList)
-	metadata, metadataOK := list.(*metav1.PartialObjectMetadataList)
-	if (!ok && !metadataOK) || r.useClientCRDs {
-		return r.Client.List(ctx, list, opts...)
-	}
-	if ok {
-		definitions.Items = nil
-	}
-	if metadataOK {
-		metadata.Items = nil
-	}
-	for _, object := range unsupportedGatewayAPICRDs() {
-		definition := object.(*apiextensionsv1.CustomResourceDefinition)
-		if ok {
-			definitions.Items = append(definitions.Items, *definition.DeepCopy())
-		}
-		if metadataOK {
-			metadata.Items = append(metadata.Items, metav1.PartialObjectMetadata{
-				ObjectMeta: *definition.ObjectMeta.DeepCopy(),
-			})
-		}
-	}
-	return nil
-}
-
-func liveReaderWithUnsupportedVersion(kubeClient client.Client) client.Reader {
-	return &unsupportedGatewayAPIVersionReader{Client: kubeClient}
 }

@@ -34,7 +34,7 @@ func TestClientBuildersKeepExplicitFixturesIndependent(t *testing.T) {
 	cfg := controller.Config{ControllerName: "example.test/gateway", OpenStackProjectID: "project", ClusterID: "cluster"}
 	parameters := ClassParameters()
 	parameters.Spec.VIPSubnet.ID = "custom-subnet"
-	definition := gatewayAPICRD("httproutes.gateway.networking.k8s.io", "unsupported")
+	definition := GatewayAPICRD("httproutes.gateway.networking.k8s.io", "unsupported")
 	class := &gatewayv1.GatewayClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "openstack"},
 		Spec:       gatewayv1.GatewayClassSpec{ParametersRef: &gatewayv1.ParametersReference{Group: "example.test", Kind: "Invalid", Name: "explicit"}},

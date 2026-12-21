@@ -31,6 +31,7 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayRequestsForHTTPRoute(t *testing.T) {
@@ -112,7 +113,7 @@ func TestCleanupGatewayRejectsStaleResourceVersion(t *testing.T) {
 			Name:        "edge",
 			UID:         "gateway-uid",
 			Finalizers:  []string{config.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(config),
+			Annotations: controllertest.GatewayBindingAnnotations(config),
 		},
 	}
 	kubeClient := indexedFakeClientBuilder(testScheme(t), config).
@@ -144,7 +145,7 @@ func TestGatewayBindingWithoutFinalizerRemainsCleanupResponsibility(t *testing.T
 			Namespace:   "default",
 			Name:        "edge",
 			UID:         "gateway-uid",
-			Annotations: gatewayBindingAnnotations(config),
+			Annotations: controllertest.GatewayBindingAnnotations(config),
 		},
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: "openstack"},
 	}

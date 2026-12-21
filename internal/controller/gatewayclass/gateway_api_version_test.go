@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayconsts "sigs.k8s.io/gateway-api/pkg/consts"
@@ -28,14 +29,14 @@ import (
 
 func TestObserveGatewayAPIVersionReturnsDeterministicIssues(t *testing.T) {
 	definitions := []client.Object{
-		gatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-		gatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-		gatewayAPICRD("gateways.gateway.networking.k8s.io", ""),
-		gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", "v1.5.0"),
+		controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+		controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+		controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", ""),
+		controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", "v1.5.0"),
 	}
-	otherGroup := gatewayAPICRD("widgets.example.com", "")
+	otherGroup := controllertest.GatewayAPICRD("widgets.example.com", "")
 	otherGroup.Spec.Group = "example.com"
-	nestedGroup := gatewayAPICRD("widgets.foo.gateway.networking.k8s.io", "")
+	nestedGroup := controllertest.GatewayAPICRD("widgets.foo.gateway.networking.k8s.io", "")
 	nestedGroup.Spec.Group = "foo.gateway.networking.k8s.io"
 	definitions = append(definitions, otherGroup, nestedGroup)
 	baseReader := indexedFakeClientBuilder(testScheme(t), testConfig()).WithObjects(definitions...).Build()

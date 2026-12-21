@@ -38,11 +38,11 @@ func TestRouteGraphInventoryRetainsBoundFragmentsWithoutParentRefs(t *testing.T)
 	boundGateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "edge", UID: "gateway-1"}}
 	binder := &Reconciler{Config: cfg}
 	boundRoute := func(name string, lifecycle controller.RouteLifecycle) *gatewayv1.HTTPRoute {
-		route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: boundGateway.Namespace, Name: string(name), UID: types.UID(name + "-uid"), Generation: 1}}
+		route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: boundGateway.Namespace, Name: name, UID: types.UID(name + "-uid"), Generation: 1}}
 		if err := binder.applyRouteBinding(route, boundGateway); err != nil {
 			t.Fatal(err)
 		}
-		updateBindingFixture(t, cfg, route.Annotations, func(binding *controller.RouteBinding) { binding.Lifecycle = controller.RouteLifecycle(lifecycle) })
+		updateBindingFixture(t, cfg, route.Annotations, func(binding *controller.RouteBinding) { binding.Lifecycle = lifecycle })
 		return route
 	}
 	detaching := boundRoute("a-detaching", controller.RouteDetaching)

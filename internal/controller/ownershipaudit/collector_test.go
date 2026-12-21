@@ -32,6 +32,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/audit"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestCollectOwnershipSnapshot(t *testing.T) {
@@ -44,7 +45,7 @@ func TestCollectOwnershipSnapshot(t *testing.T) {
 			UID:               types.UID("gateway-uid"),
 			DeletionTimestamp: &now,
 			Finalizers:        []string{cfg.GatewayFinalizer()},
-			Annotations:       gatewayBindingAnnotations(cfg, "80"),
+			Annotations:       controllertest.GatewayBindingAnnotations(cfg),
 		},
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: "handed-off-class"},
 	}
@@ -122,7 +123,7 @@ func TestCollectOwnershipSnapshotReportsInvalidBindings(t *testing.T) {
 		Namespace:   "default",
 		Name:        "wrong-cluster-gateway",
 		UID:         "wrong-cluster-gateway-uid",
-		Annotations: gatewayBindingAnnotations(cfg, "80"),
+		Annotations: controllertest.GatewayBindingAnnotations(cfg),
 	}}
 	wrongClusterGateway.Annotations[cfg.GatewayClusterIDAnnotation()] = "another-cluster"
 
@@ -181,7 +182,7 @@ func TestCollectOwnershipSnapshotRejectsRouteBindingWithoutFinalizers(t *testing
 		Namespace:   "default",
 		Name:        "edge",
 		UID:         "gateway-uid",
-		Annotations: gatewayBindingAnnotations(cfg, "80"),
+		Annotations: controllertest.GatewayBindingAnnotations(cfg),
 	}}
 	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "default",
@@ -211,7 +212,7 @@ func TestCollectOwnershipSnapshotDiscardsPartialList(t *testing.T) {
 		Namespace:   "default",
 		Name:        "edge",
 		UID:         "gateway-uid",
-		Annotations: gatewayBindingAnnotations(cfg, "80"),
+		Annotations: controllertest.GatewayBindingAnnotations(cfg),
 	}}
 	baseReader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(gateway).Build()
 	reader := &ownershipAuditFailingReader{Reader: baseReader, err: errors.New("route list unavailable")}

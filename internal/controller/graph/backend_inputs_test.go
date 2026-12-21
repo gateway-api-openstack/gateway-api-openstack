@@ -379,7 +379,7 @@ func backendInputRoute(name, namespace string, references ...gatewayv1.HTTPBacke
 
 func backendInputReference(name, namespace string, port, weight int32) gatewayv1.HTTPBackendRef {
 	ref := gatewayv1.HTTPBackendRef{BackendRef: gatewayv1.BackendRef{
-		BackendObjectReference: gatewayv1.BackendObjectReference{Name: gatewayv1.ObjectName(name), Port: ptr.To(gatewayv1.PortNumber(port))},
+		BackendObjectReference: gatewayv1.BackendObjectReference{Name: gatewayv1.ObjectName(name), Port: ptr.To(port)},
 		Weight:                 ptr.To(weight),
 	}}
 	if namespace != "" {

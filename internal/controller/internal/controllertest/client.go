@@ -150,23 +150,27 @@ func (i *fieldIndexer) IndexField(_ context.Context, object client.Object, field
 	return nil
 }
 
-// SupportedGatewayAPICRDs returns a fresh copy of the required bundle fixtures.
+// SupportedGatewayAPICRDs returns fresh CRDs from the supported bundle.
 func SupportedGatewayAPICRDs() []client.Object {
-	names := []string{
-		"gatewayclasses.gateway.networking.k8s.io",
-		"gateways.gateway.networking.k8s.io",
-		"httproutes.gateway.networking.k8s.io",
-		"referencegrants.gateway.networking.k8s.io",
-	}
-	definitions := make([]client.Object, 0, len(names))
-	for _, name := range names {
-		definitions = append(definitions, gatewayAPICRD(name, gatewayconsts.BundleVersion))
-	}
-	return definitions
+	return gatewayAPICRDs(gatewayconsts.BundleVersion)
 }
 
-// gatewayAPICRD creates a bundle fixture, including an absent version if requested.
-func gatewayAPICRD(name, bundleVersion string) *apiextensionsv1.CustomResourceDefinition {
+// MixedGatewayAPICRDs returns a bundle whose HTTPRoute CRD has an older version.
+func MixedGatewayAPICRDs() []client.Object {
+	return gatewayAPICRDs("v1.5.0")
+}
+
+func gatewayAPICRDs(routeVersion string) []client.Object {
+	return []client.Object{
+		GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+		GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+		GatewayAPICRD("httproutes.gateway.networking.k8s.io", routeVersion),
+		GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+	}
+}
+
+// GatewayAPICRD creates a bundle fixture, including an absent version if requested.
+func GatewayAPICRD(name, bundleVersion string) *apiextensionsv1.CustomResourceDefinition {
 	annotations := map[string]string{}
 	if bundleVersion != "" {
 		annotations[gatewayconsts.BundleVersionAnnotation] = bundleVersion

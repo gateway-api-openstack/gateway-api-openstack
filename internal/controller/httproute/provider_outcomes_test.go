@@ -86,18 +86,7 @@ func TestHTTPRouteProviderFailureObservedGeneration(t *testing.T) {
 			cfg := testConfig()
 			parent := gatewayv1.ParentReference{Name: "edge"}
 			class, gateway := providerRouteParentObjects(cfg)
-			route := &gatewayv1.HTTPRoute{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api", UID: "route-uid", Generation: 2},
-				Spec:       gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent}}},
-				Status: gatewayv1.HTTPRouteStatus{RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{{
-					ParentRef: parent, ControllerName: cfg.ControllerName,
-					Conditions: []metav1.Condition{
-						Condition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), "HTTPRoute is accepted", 1),
-						Condition(string(gatewayv1.RouteConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs), "References are resolved", 1),
-						Condition(cfg.Domain()+"/Programmed", metav1.ConditionTrue, "Programmed", "HTTPRoute is programmed", 1),
-					},
-				}}}},
-			}
+			route := routeWithPreviousGenerationStatus(cfg, parent)
 			kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 				WithStatusSubresource(route).
 				WithObjects(class, gateway, route).
@@ -131,18 +120,7 @@ func TestHTTPRouteFailureBeforeBackendEvaluationPreservesResolvedGeneration(t *t
 	cfg := testConfig()
 	parent := gatewayv1.ParentReference{Name: "edge"}
 	class, gateway := providerRouteParentObjects(cfg)
-	route := &gatewayv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api", UID: "route-uid", Generation: 2},
-		Spec:       gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent}}},
-		Status: gatewayv1.HTTPRouteStatus{RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{{
-			ParentRef: parent, ControllerName: cfg.ControllerName,
-			Conditions: []metav1.Condition{
-				Condition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), "HTTPRoute is accepted", 1),
-				Condition(string(gatewayv1.RouteConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs), "References are resolved", 1),
-				Condition(cfg.Domain()+"/Programmed", metav1.ConditionTrue, "Programmed", "HTTPRoute is programmed", 1),
-			},
-		}}}},
-	}
+	route := routeWithPreviousGenerationStatus(cfg, parent)
 	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithStatusSubresource(route).
 		WithObjects(class, gateway, route).
@@ -170,6 +148,21 @@ func TestHTTPRouteFailureBeforeBackendEvaluationPreservesResolvedGeneration(t *t
 	}
 	if programmed == nil || programmed.ObservedGeneration != 1 {
 		t.Fatalf("Programmed condition = %#v", programmed)
+	}
+}
+
+func routeWithPreviousGenerationStatus(cfg Config, parent gatewayv1.ParentReference) *gatewayv1.HTTPRoute {
+	return &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api", UID: "route-uid", Generation: 2},
+		Spec:       gatewayv1.HTTPRouteSpec{CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{parent}}},
+		Status: gatewayv1.HTTPRouteStatus{RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{{
+			ParentRef: parent, ControllerName: cfg.ControllerName,
+			Conditions: []metav1.Condition{
+				Condition(string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), "HTTPRoute is accepted", 1),
+				Condition(string(gatewayv1.RouteConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs), "References are resolved", 1),
+				Condition(cfg.Domain()+"/Programmed", metav1.ConditionTrue, "Programmed", "HTTPRoute is programmed", 1),
+			},
+		}}}},
 	}
 }
 
