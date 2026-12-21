@@ -21,10 +21,8 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"net"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -307,11 +305,14 @@ func (s *openStackSuite) createGatewayForClass(ctx context.Context, className st
 	return s.waitForGateway(ctx, 0)
 }
 
+func listenerParentRef(section gatewayv1.SectionName) gatewayv1.ParentReference {
+	return gatewayv1.ParentReference{Name: gatewayName, SectionName: &section}
+}
+
 func (s *openStackSuite) createHTTPRoute(ctx context.Context) error {
 	if err := runconfig.RequireSharedNetworkWorkers(ctx, s.client, s.config); err != nil {
 		return err
 	}
-	sectionName := gatewayv1.SectionName(listenerName)
 	pathType := gatewayv1.PathMatchPathPrefix
 	path := "/"
 	port := gatewayv1.PortNumber(listenerPort)
@@ -322,11 +323,8 @@ func (s *openStackSuite) createHTTPRoute(ctx context.Context) error {
 			Annotations: map[string]string{runAnnotation: s.config.RunID},
 		},
 		Spec: gatewayv1.HTTPRouteSpec{
-			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
-				Name:        gatewayv1.ObjectName(gatewayName),
-				SectionName: &sectionName,
-			}}},
-			Hostnames: []gatewayv1.Hostname{gatewayv1.Hostname(s.hostname)},
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{listenerParentRef(listenerName)}},
+			Hostnames:       []gatewayv1.Hostname{gatewayv1.Hostname(s.hostname)},
 			Rules: []gatewayv1.HTTPRouteRule{{
 				Matches: []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: &pathType, Value: &path}}},
 				BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{
@@ -407,67 +405,24 @@ func gatewayListenerConditionsReady(conditions []metav1.Condition, generation in
 }
 
 func (s *openStackSuite) waitForHTTPRoute(ctx context.Context) error {
-	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
-		var route gatewayv1.HTTPRoute
-		if err := s.client.Get(ctx, client.ObjectKey{Namespace: s.config.Namespace, Name: routeName}, &route); err != nil {
-			return false, err
-		}
-		var ownParents []gatewayv1.RouteParentStatus
-		for _, parent := range route.Status.Parents {
-			if parent.ControllerName == gatewayv1.GatewayController(s.config.ControllerName) {
-				ownParents = append(ownParents, parent)
-			}
-		}
-		if len(ownParents) != 1 || ownParents[0].ParentRef.Name != gatewayv1.ObjectName(gatewayName) ||
-			ownParents[0].ParentRef.SectionName == nil || *ownParents[0].ParentRef.SectionName != gatewayv1.SectionName(listenerName) {
-			return false, nil
-		}
-		controllerDomain, _, _ := strings.Cut(s.config.ControllerName, "/")
-		conditions := ownParents[0].Conditions
-		return exactCondition(conditions, string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), route.Generation) &&
-			exactCondition(conditions, string(gatewayv1.RouteConditionResolvedRefs), metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs), route.Generation) &&
-			exactCondition(conditions, controllerDomain+"/Programmed", metav1.ConditionTrue, "Programmed", route.Generation), nil
-	})
+	key := client.ObjectKey{Namespace: s.config.Namespace, Name: routeName}
+	return s.waitRoutingParents(ctx, key, []gatewayv1.ParentReference{listenerParentRef(listenerName)})
 }
 
 func (s *openStackSuite) verifyExternalTraffic(ctx context.Context) error {
-	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
-		address, err := s.gatewayAddress(ctx)
-		if err != nil {
-			return false, err
-		}
-		return s.probeExternalTraffic(ctx, address), nil
-	})
+	return s.verifyRoutingHosts(ctx, s.hostname)
 }
 
 func (s *openStackSuite) probeExternalTraffic(ctx context.Context, address string) bool {
-	return s.probeRoutingTraffic(ctx, address, s.hostname)
+	return s.checkHTTPMapping(ctx, address, s.routingEchoProbe(s.hostname), mappingHTTPResponse{}) == nil
 }
 
 func (s *openStackSuite) routingHeaderValue() string {
 	return "run " + s.config.RunID + "\tactive"
 }
 
-func (s *openStackSuite) probeRoutingTraffic(ctx context.Context, address, hostname string) bool {
-	expectedBody := "gateway-api-openstack-e2e-" + s.config.RunID
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://"+net.JoinHostPort(address, "80")+"/echo?msg="+expectedBody, nil)
-	if err != nil {
-		return false
-	}
-	request.Host = hostname
-	request.Header.Set("X-E2E-Route", s.routingHeaderValue())
-	// Sample new connections so an existing keep-alive connection cannot hide
-	// a broken member transition.
-	request.Close = true
-	response, err := s.httpClient.Do(request)
-	if err != nil {
-		return false
-	}
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, 4097))
-	closeErr := response.Body.Close()
-	return readErr == nil && closeErr == nil && len(body) <= 4096 &&
-		response.StatusCode == http.StatusOK && string(body) == expectedBody
+func (s *openStackSuite) routingEchoProbe(hostname string) httpMappingProbe {
+	return httpMappingProbe{port: listenerPort, hostname: hostname, path: "/echo", header: s.routingHeaderValue(), response: mappingEcho}
 }
 
 func (s *openStackSuite) gatewayAddress(ctx context.Context) (string, error) {

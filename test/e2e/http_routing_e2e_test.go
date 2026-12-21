@@ -22,9 +22,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net"
-	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -71,23 +70,27 @@ func (s *openStackSuite) verifyHTTPRouting(ctx context.Context) error {
 		{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/echo")}, Headers: []gatewayv1.HTTPHeaderMatch{{Name: "X-E2E-Route", Value: s.routingHeaderValue()}}},
 		{Path: &gatewayv1.HTTPPathMatch{Type: ptr.To(gatewayv1.PathMatchExact), Value: ptr.To("/healthz")}},
 	}
-	route.Spec.ParentRefs = append(route.Spec.ParentRefs, gatewayv1.ParentReference{Name: gatewayName, SectionName: ptr.To(gatewayv1.SectionName("alternate"))})
+	route.Spec.ParentRefs = append(route.Spec.ParentRefs, listenerParentRef("alternate"))
 	if err := s.patchRoutingRoute(ctx, routeKey, s.routeUID, route.Spec); err != nil {
 		return err
 	}
-	if err := s.waitRoutingParents(ctx, routeKey, 2); err != nil {
+	if err := s.waitRoutingParents(ctx, routeKey, route.Spec.ParentRefs); err != nil {
 		return err
 	}
 	if err := s.waitRoutingListeners(ctx, map[gatewayv1.SectionName]int32{listenerName: 1, "alternate": 1}, "unsupported"); err != nil {
 		return err
 	}
-	if err := s.verifyRoutingHosts(ctx, []string{s.hostname, string(alternate)}); err != nil {
+	if err := s.verifyRoutingHosts(ctx, s.hostname, string(alternate)); err != nil {
 		return err
 	}
 	if err := s.verifyRoutingParentsUnchanged(ctx, before); err != nil {
 		return err
 	}
-	if err := s.verifyRoutingPredicates(ctx); err != nil {
+	fallback, err := s.routingFallback(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.verifyRoutingPredicates(ctx, fallback); err != nil {
 		return err
 	}
 
@@ -96,16 +99,16 @@ func (s *openStackSuite) verifyHTTPRouting(ctx context.Context) error {
 	if err := s.patchRoutingRoute(ctx, routeKey, s.routeUID, route.Spec); err != nil {
 		return err
 	}
-	if err := s.waitRoutingParents(ctx, routeKey, 1); err != nil {
+	if err := s.waitRoutingParents(ctx, routeKey, route.Spec.ParentRefs); err != nil {
 		return err
 	}
 	if err := s.waitRoutingListeners(ctx, map[gatewayv1.SectionName]int32{listenerName: 0, "alternate": 1}, "unsupported"); err != nil {
 		return err
 	}
-	if err := s.verifyRoutingHosts(ctx, []string{string(alternate)}); err != nil {
+	if err := s.verifyRoutingHosts(ctx, string(alternate)); err != nil {
 		return err
 	}
-	if err := s.verifyRoutingRejected(ctx); err != nil {
+	if err := s.verifyRoutingRejected(ctx, fallback, s.routingHeaderValue()); err != nil {
 		return fmt.Errorf("removed listener attachment: %w", err)
 	}
 	if err := s.patchRoutingRoute(ctx, routeKey, s.routeUID, *originalRoute); err != nil {
@@ -175,95 +178,111 @@ func routingListenersReady(gateway *gatewayv1.Gateway, attached map[gatewayv1.Se
 	if !gatewayHasReadyAddress(gateway) || !exactCondition(gateway.Status.Conditions, string(gatewayv1.GatewayConditionProgrammed), metav1.ConditionTrue, string(gatewayv1.GatewayReasonProgrammed), gateway.Generation) {
 		return false
 	}
-	want := len(attached)
-	if rejected != "" {
-		want++
-	}
-	if len(gateway.Status.Listeners) != want {
-		return false
-	}
+	remaining := maps.Clone(attached)
 	for _, listener := range gateway.Status.Listeners {
 		if rejected != "" && listener.Name == rejected {
 			if !exactCondition(listener.Conditions, string(gatewayv1.ListenerConditionAccepted), metav1.ConditionFalse, string(gatewayv1.ListenerReasonUnsupportedProtocol), gateway.Generation) {
 				return false
 			}
+			rejected = ""
 			continue
 		}
-		count, known := attached[listener.Name]
+		count, known := remaining[listener.Name]
 		if !known || listener.AttachedRoutes != count || !gatewayListenerConditionsReady(listener.Conditions, gateway.Generation) {
 			return false
 		}
+		delete(remaining, listener.Name)
 	}
-	return true
+	return len(remaining) == 0 && rejected == ""
 }
 
-func (s *openStackSuite) waitRoutingParents(ctx context.Context, key client.ObjectKey, count int) error {
-	return s.waitRoutingRefs(ctx, key, count, gatewayv1.RouteReasonResolvedRefs)
-}
-
-func (s *openStackSuite) waitRoutingRefs(ctx context.Context, key client.ObjectKey, count int, reason gatewayv1.RouteConditionReason) error {
+func (s *openStackSuite) waitForRouteStatus(ctx context.Context, key client.ObjectKey, matches func(*gatewayv1.HTTPRoute) bool) error {
 	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
 		var route gatewayv1.HTTPRoute
 		if err := s.client.Get(ctx, key, &route); err != nil {
 			return false, err
 		}
-		return routingParentsReady(&route, s.config.ControllerName, count, reason), nil
+		return matches(&route), nil
 	})
 }
 
-func routingParentsReady(route *gatewayv1.HTTPRoute, controllerName string, count int, reason gatewayv1.RouteConditionReason) bool {
+func (s *openStackSuite) waitRoutingParents(ctx context.Context, key client.ObjectKey, parents []gatewayv1.ParentReference) error {
+	return s.waitRoutingRefs(ctx, key, parents, gatewayv1.RouteReasonResolvedRefs)
+}
+
+func (s *openStackSuite) waitRoutingRefs(ctx context.Context, key client.ObjectKey, parents []gatewayv1.ParentReference, reason gatewayv1.RouteConditionReason) error {
+	return s.waitForRouteStatus(ctx, key, func(route *gatewayv1.HTTPRoute) bool {
+		return routingParentsReady(route, s.config.ControllerName, parents, reason)
+	})
+}
+
+func routingParentsReady(route *gatewayv1.HTTPRoute, controllerName string, parents []gatewayv1.ParentReference, reason gatewayv1.RouteConditionReason) bool {
 	domain, _, _ := strings.Cut(controllerName, "/")
-	resolved := metav1.ConditionFalse
-	if reason == gatewayv1.RouteReasonResolvedRefs {
-		resolved = metav1.ConditionTrue
+	return routingParentsMatch(route, controllerName, parents, func(conditions []metav1.Condition) bool {
+		return routeParentConditionsMatch(conditions, route.Generation, gatewayv1.RouteReasonAccepted, reason) &&
+			exactCondition(conditions, domain+"/Programmed", metav1.ConditionTrue, "Programmed", route.Generation)
+	})
+}
+
+func (s *openStackSuite) waitRoutingDenied(ctx context.Context, key client.ObjectKey, parents []gatewayv1.ParentReference, accepted, resolved gatewayv1.RouteConditionReason) error {
+	return s.waitForRouteStatus(ctx, key, func(route *gatewayv1.HTTPRoute) bool {
+		return routingParentsDenied(route, s.config.ControllerName, parents, accepted, resolved)
+	})
+}
+
+func routingParentsDenied(route *gatewayv1.HTTPRoute, controllerName string, parents []gatewayv1.ParentReference, accepted, resolved gatewayv1.RouteConditionReason) bool {
+	config := controller.Config{ControllerName: gatewayv1.GatewayController(controllerName)}
+	if controller.RouteHasControllerBinding(config, route) {
+		return false
 	}
-	own := 0
-	for _, parent := range route.Status.Parents {
-		if parent.ControllerName != gatewayv1.GatewayController(controllerName) {
+	return routingParentsMatch(route, controllerName, parents, func(conditions []metav1.Condition) bool {
+		return routeParentConditionsMatch(conditions, route.Generation, accepted, resolved)
+	})
+}
+
+func routeParentConditionsMatch(conditions []metav1.Condition, generation int64, accepted, resolved gatewayv1.RouteConditionReason) bool {
+	matches := func(typ gatewayv1.RouteConditionType, reason, success gatewayv1.RouteConditionReason) bool {
+		status := metav1.ConditionFalse
+		if reason == success {
+			status = metav1.ConditionTrue
+		}
+		return exactCondition(conditions, string(typ), status, string(reason), generation)
+	}
+	return matches(gatewayv1.RouteConditionAccepted, accepted, gatewayv1.RouteReasonAccepted) &&
+		matches(gatewayv1.RouteConditionResolvedRefs, resolved, gatewayv1.RouteReasonResolvedRefs)
+}
+
+func routingParentsMatch(route *gatewayv1.HTTPRoute, controllerName string, parents []gatewayv1.ParentReference, matches func([]metav1.Condition) bool) bool {
+	seen := make([]bool, len(parents))
+	for _, status := range route.Status.Parents {
+		if string(status.ControllerName) != controllerName {
 			continue
 		}
-		own++
-		if !exactCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted), metav1.ConditionTrue, string(gatewayv1.RouteReasonAccepted), route.Generation) ||
-			!exactCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs), resolved, string(reason), route.Generation) ||
-			!exactCondition(parent.Conditions, domain+"/Programmed", metav1.ConditionTrue, "Programmed", route.Generation) {
+		i := slices.IndexFunc(parents, func(want gatewayv1.ParentReference) bool {
+			return sameRoutingParent(status.ParentRef, want, gatewayv1.Namespace(route.Namespace))
+		})
+		if i < 0 || seen[i] || !matches(status.Conditions) {
 			return false
 		}
+		seen[i] = true
 	}
-	return own == count
+	return len(parents) > 0 && !slices.Contains(seen, false)
 }
 
-func (s *openStackSuite) waitRoutingDenied(ctx context.Context, key client.ObjectKey, condition gatewayv1.RouteConditionType, reason gatewayv1.RouteConditionReason) error {
-	config := controller.Config{ControllerName: gatewayv1.GatewayController(s.config.ControllerName)}
-	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
-		var route gatewayv1.HTTPRoute
-		if err := s.client.Get(ctx, key, &route); err != nil {
-			return false, err
-		}
-		if controller.RouteHasControllerBinding(config, &route) {
-			return false, nil
-		}
-		for _, parent := range route.Status.Parents {
-			if parent.ControllerName == config.ControllerName && exactCondition(parent.Conditions, string(condition), metav1.ConditionFalse, string(reason), route.Generation) {
-				return true, nil
-			}
-		}
-		return false, nil
-	})
+func sameRoutingParent(got, want gatewayv1.ParentReference, routeNamespace gatewayv1.Namespace) bool {
+	return got.Name == want.Name &&
+		ptr.Deref(got.Group, gatewayv1.GroupName) == ptr.Deref(want.Group, gatewayv1.GroupName) &&
+		ptr.Deref(got.Kind, "Gateway") == ptr.Deref(want.Kind, "Gateway") &&
+		ptr.Deref(got.Namespace, routeNamespace) == ptr.Deref(want.Namespace, routeNamespace) &&
+		ptr.Equal(got.SectionName, want.SectionName) && ptr.Equal(got.Port, want.Port)
 }
 
-func (s *openStackSuite) verifyRoutingHosts(ctx context.Context, hosts []string) error {
-	return wait.PollUntilContextCancel(ctx, s.config.PollInterval, true, func(ctx context.Context) (bool, error) {
-		address, err := s.gatewayAddress(ctx)
-		if err != nil {
-			return false, err
-		}
-		for _, host := range hosts {
-			if !s.probeRoutingTraffic(ctx, address, host) {
-				return false, nil
-			}
-		}
-		return true, nil
-	})
+func (s *openStackSuite) verifyRoutingHosts(ctx context.Context, hosts ...string) error {
+	probes := make([]httpMappingProbe, 0, len(hosts))
+	for _, host := range hosts {
+		probes = append(probes, s.routingEchoProbe(host))
+	}
+	return s.waitHTTPMappingTraffic(ctx, probes)
 }
 
 func (s *openStackSuite) verifyRoutingParentsUnchanged(ctx context.Context, before audit.Report) error {
@@ -290,6 +309,10 @@ func routingParentIDs(report audit.Report) map[string]string {
 func (s *openStackSuite) routingNamespaceName() string { return "gao-e2e-routes-" + s.config.RunID }
 
 func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewaySpec gatewayv1.GatewaySpec, routeSpec gatewayv1.HTTPRouteSpec) error {
+	fallback, err := s.routingFallback(ctx)
+	if err != nil {
+		return err
+	}
 	// The original Route is fully removed before its cross-namespace replacement.
 	if err := s.deleteHTTPRoute(ctx); err != nil {
 		return err
@@ -321,15 +344,21 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	}
 	s.crossRouteUID = route.UID
 	key := client.ObjectKeyFromObject(route)
-	if err := s.waitRoutingDenied(ctx, key, gatewayv1.RouteConditionResolvedRefs, gatewayv1.RouteReasonRefNotPermitted); err != nil {
-		return err
+	checkDeniedReference := func() error {
+		if err := s.waitRoutingDenied(ctx, key, route.Spec.ParentRefs, gatewayv1.RouteReasonAccepted, gatewayv1.RouteReasonRefNotPermitted); err != nil {
+			return err
+		}
+		return s.verifyRoutingRejected(ctx, fallback, s.routingHeaderValue())
+	}
+	if err := checkDeniedReference(); err != nil {
+		return fmt.Errorf("Service reference without a grant: %w", err)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		grant := s.routingBackendGrant(route.Namespace, backendName)
 		if err := s.client.Create(ctx, grant); err != nil {
 			return err
 		}
-		if err := s.waitRoutingParents(ctx, key, 1); err != nil {
+		if err := s.waitRoutingParents(ctx, key, route.Spec.ParentRefs); err != nil {
 			return err
 		}
 		if err := s.verifyExternalTraffic(ctx); err != nil {
@@ -340,10 +369,7 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 			if err := s.deleteMarkedAndWait(ctx, grant, &uid); err != nil {
 				return err
 			}
-			if err := s.waitRoutingDenied(ctx, key, gatewayv1.RouteConditionResolvedRefs, gatewayv1.RouteReasonRefNotPermitted); err != nil {
-				return err
-			}
-			if err := s.verifyRoutingRejected(ctx); err != nil {
+			if err := checkDeniedReference(); err != nil {
 				return fmt.Errorf("revoked Service reference: %w", err)
 			}
 		}
@@ -357,13 +383,13 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	if err := s.client.Patch(ctx, namespace, controller.OptimisticMergeFrom(base)); err != nil {
 		return err
 	}
-	if err := s.waitRoutingDenied(ctx, key, gatewayv1.RouteConditionAccepted, gatewayv1.RouteReasonNotAllowedByListeners); err != nil {
+	if err := s.waitRoutingDenied(ctx, key, route.Spec.ParentRefs, gatewayv1.RouteReasonNotAllowedByListeners, gatewayv1.RouteReasonResolvedRefs); err != nil {
 		return err
 	}
 	if err := s.waitForGateway(ctx, 0); err != nil {
 		return err
 	}
-	if err := s.verifyRoutingRejected(ctx); err != nil {
+	if err := s.verifyRoutingRejected(ctx, fallback, s.routingHeaderValue()); err != nil {
 		return fmt.Errorf("namespace selector removed: %w", err)
 	}
 	base = namespace.DeepCopy()
@@ -371,7 +397,7 @@ func (s *openStackSuite) verifyCrossNamespaceRouting(ctx context.Context, gatewa
 	if err := s.client.Patch(ctx, namespace, controller.OptimisticMergeFrom(base)); err != nil {
 		return err
 	}
-	if err := s.waitRoutingParents(ctx, key, 1); err != nil {
+	if err := s.waitRoutingParents(ctx, key, route.Spec.ParentRefs); err != nil {
 		return err
 	}
 	if err := s.waitForGateway(ctx, 1); err != nil {
@@ -413,7 +439,7 @@ func (s *openStackSuite) verifyBackendReferenceChanges(ctx context.Context, rout
 	fingerprint := ownershipAuditFingerprint(before.Resources)
 	key := client.ObjectKeyFromObject(route)
 	check := func(reason gatewayv1.RouteConditionReason) error {
-		if err := s.waitRoutingRefs(ctx, key, 1, reason); err != nil {
+		if err := s.waitRoutingRefs(ctx, key, route.Spec.ParentRefs, reason); err != nil {
 			return fmt.Errorf("wait for ResolvedRefs reason %s: %w", reason, err)
 		}
 		if err := s.verifyExternalTraffic(ctx); err != nil {
@@ -505,57 +531,56 @@ func (s *openStackSuite) deleteRoutingNamespace(ctx context.Context) error {
 	return nil
 }
 
-// These requests check match alternatives and exact headers without assuming
-// the not-yet-supported Core status code for an unmatched request.
-func (s *openStackSuite) verifyRoutingPredicates(ctx context.Context) error {
-	header := s.routingHeaderValue()
-	for _, check := range []struct {
-		name, path, header string
-		allowed            bool
-	}{
-		{name: "alternate path without a header", path: "/healthz", allowed: true},
-		{name: "space replaced with tab", path: "/echo?msg=unexpected", header: strings.ReplaceAll(header, " ", "\t")},
-		{name: "tab replaced with space", path: "/echo?msg=unexpected", header: strings.ReplaceAll(header, "\t", " ")},
-	} {
-		status, err := s.routingStatus(ctx, check.path, check.header)
-		if err != nil {
-			return err
-		}
-		if (status == http.StatusOK) != check.allowed {
-			return fmt.Errorf("%s returned HTTP %d", check.name, status)
-		}
-	}
-	return nil
+type listenerFallback struct {
+	address  string
+	response mappingHTTPResponse
 }
 
-func (s *openStackSuite) verifyRoutingRejected(ctx context.Context) error {
-	status, err := s.routingStatus(ctx, "/echo?msg=unexpected", s.routingHeaderValue())
+// Capture the listener's unmatched response while a known Route still forwards.
+// Grant revocation and namespace detachment can remove the only usable backend.
+func (s *openStackSuite) routingFallback(ctx context.Context) (listenerFallback, error) {
+	address, err := s.gatewayAddress(ctx)
+	if err != nil {
+		return listenerFallback{}, err
+	}
+	if err := s.checkHTTPMapping(ctx, address, s.routingEchoProbe(s.hostname), mappingHTTPResponse{}); err != nil {
+		return listenerFallback{}, fmt.Errorf("check backend echo before sampling the unmatched listener: %w", err)
+	}
+	unmatched, err := s.requestHTTPMapping(ctx, address, s.unmatchedMappingProbe(listenerPort))
+	if err != nil {
+		return listenerFallback{}, err
+	}
+	if !unmatched.isListenerFallback(s.mappingEchoBody()) {
+		return listenerFallback{}, fmt.Errorf("unmatched listener returned an unusable baseline (HTTP %d)", unmatched.status)
+	}
+	return listenerFallback{address, unmatched}, nil
+}
+
+func (s *openStackSuite) verifyRoutingPredicates(ctx context.Context, fallback listenerFallback) error {
+	probe := httpMappingProbe{port: listenerPort, hostname: s.hostname, path: "/healthz", response: mappingHealth}
+	if err := s.checkHTTPMapping(ctx, fallback.address, probe, mappingHTTPResponse{}); err != nil {
+		return err
+	}
+	header := s.routingHeaderValue()
+	return s.verifyRoutingRejected(ctx, fallback, strings.ReplaceAll(header, " ", "\t"), strings.ReplaceAll(header, "\t", " "))
+}
+
+func (s *openStackSuite) verifyRoutingRejected(ctx context.Context, fallback listenerFallback, headers ...string) error {
+	address, err := s.gatewayAddress(ctx)
 	if err != nil {
 		return err
 	}
-	if status == http.StatusOK {
-		return fmt.Errorf("request still forwards to the backend")
+	if address != fallback.address {
+		return fmt.Errorf("Gateway address changed after sampling the unmatched listener")
+	}
+	if err := s.checkHTTPMapping(ctx, address, s.unmatchedMappingProbe(listenerPort), fallback.response); err != nil {
+		return fmt.Errorf("check unmatched listener: %w", err)
+	}
+	for _, header := range headers {
+		probe := httpMappingProbe{port: listenerPort, hostname: s.hostname, path: "/echo", header: header, response: mappingRejected}
+		if err := s.checkHTTPMapping(ctx, address, probe, fallback.response); err != nil {
+			return fmt.Errorf("check X-E2E-Route %q: %w", header, err)
+		}
 	}
 	return nil
-}
-
-func (s *openStackSuite) routingStatus(ctx context.Context, path, header string) (int, error) {
-	address, err := s.gatewayAddress(ctx)
-	if err != nil {
-		return 0, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(address, "80")+path, nil)
-	if err != nil {
-		return 0, err
-	}
-	request.Host = s.hostname
-	request.Close = true
-	if header != "" {
-		request.Header.Set("X-E2E-Route", header)
-	}
-	response, err := s.httpClient.Do(request)
-	if err != nil {
-		return 0, err
-	}
-	return response.StatusCode, response.Body.Close()
 }

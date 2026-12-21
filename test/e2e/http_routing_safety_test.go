@@ -40,7 +40,8 @@ import (
 func TestRoutingParentsReadyWithUnresolvedReference(t *testing.T) {
 	const controllerName = "example.test/gateway"
 	route := gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Generation: 2}}
-	parent := gatewayv1.RouteParentStatus{ControllerName: controllerName, Conditions: []metav1.Condition{
+	parents := []gatewayv1.ParentReference{listenerParentRef(listenerName)}
+	parent := gatewayv1.RouteParentStatus{ParentRef: parents[0], ControllerName: controllerName, Conditions: []metav1.Condition{
 		{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},
 		{Type: "ResolvedRefs", Status: metav1.ConditionFalse, Reason: "RefNotPermitted", ObservedGeneration: 2},
 		{Type: "example.test/Programmed", Status: metav1.ConditionTrue, Reason: "Programmed", ObservedGeneration: 2},
@@ -48,11 +49,14 @@ func TestRoutingParentsReadyWithUnresolvedReference(t *testing.T) {
 	route.Status.Parents = []gatewayv1.RouteParentStatus{parent, {ControllerName: "other.test/gateway"}}
 	check := func(reason gatewayv1.RouteConditionReason, want bool) {
 		t.Helper()
-		if got := routingParentsReady(&route, controllerName, 1, reason); got != want {
+		if got := routingParentsReady(&route, controllerName, parents, reason); got != want {
 			t.Fatalf("routingParentsReady with %s returned %t, want %t", reason, got, want)
 		}
 	}
 	check(gatewayv1.RouteReasonRefNotPermitted, true)
+	route.Status.Parents[0].ParentRef = listenerParentRef("removed")
+	check(gatewayv1.RouteReasonRefNotPermitted, false)
+	route.Status.Parents[0].ParentRef = parents[0]
 	check(gatewayv1.RouteReasonBackendNotFound, false)
 	check(gatewayv1.RouteReasonResolvedRefs, false)
 	route.Status.Parents[0].Conditions[2].Status = metav1.ConditionFalse
@@ -60,6 +64,96 @@ func TestRoutingParentsReadyWithUnresolvedReference(t *testing.T) {
 	route.Status.Parents[0].Conditions[2].Status = metav1.ConditionTrue
 	route.Generation++
 	check(gatewayv1.RouteReasonRefNotPermitted, false)
+}
+
+func TestRoutingParentStatuses(t *testing.T) {
+	const controllerName = "example.test/gateway"
+	const routeNamespace gatewayv1.Namespace = "routes"
+	first := listenerParentRef("http")
+	second := listenerParentRef("alternate")
+	second.Namespace = ptr.To(gatewayv1.Namespace("gateways"))
+	second.Port = ptr.To(gatewayv1.PortNumber(8080))
+	parents := []gatewayv1.ParentReference{first, second}
+	explicit := first
+	explicit.Group = ptr.To(gatewayv1.Group(gatewayv1.GroupName))
+	explicit.Kind = ptr.To(gatewayv1.Kind("Gateway"))
+	explicit.Namespace = ptr.To(routeNamespace)
+	status := func(ref gatewayv1.ParentReference) gatewayv1.RouteParentStatus {
+		return gatewayv1.RouteParentStatus{ParentRef: ref, ControllerName: controllerName, Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionFalse, Reason: "NotAllowedByListeners", ObservedGeneration: 3},
+			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 3},
+		}}
+	}
+	foreign := status(second)
+	foreign.ControllerName = "other.test/gateway"
+	stale := status(second)
+	stale.Conditions[0].ObservedGeneration--
+	check := func(t *testing.T, want bool, statuses ...gatewayv1.RouteParentStatus) {
+		t.Helper()
+		route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: string(routeNamespace), Generation: 3}}
+		route.Status.Parents = statuses
+		got := routingParentsDenied(route, controllerName, parents, gatewayv1.RouteReasonNotAllowedByListeners, gatewayv1.RouteReasonResolvedRefs)
+		if got != want {
+			t.Errorf("routingParentsDenied returned %t, want %t", got, want)
+		}
+	}
+	t.Run("reordered with explicit defaults and a foreign status", func(t *testing.T) {
+		check(t, true, foreign, status(second), status(explicit))
+	})
+	t.Run("missing second parent", func(t *testing.T) { check(t, false, status(first)) })
+	t.Run("duplicate under defaulting", func(t *testing.T) { check(t, false, status(first), status(explicit)) })
+	t.Run("unexpected extra parent", func(t *testing.T) {
+		check(t, false, status(first), status(second), status(listenerParentRef("removed")))
+	})
+	t.Run("only a foreign status for second parent", func(t *testing.T) { check(t, false, status(first), foreign) })
+	t.Run("stale condition on second parent", func(t *testing.T) { check(t, false, status(first), stale) })
+	t.Run("rejected listener with stale backend status", func(t *testing.T) {
+		mixed := status(second)
+		mixed.Conditions[1].ObservedGeneration--
+		check(t, false, status(first), mixed)
+	})
+	for _, test := range []struct {
+		name   string
+		change func(*gatewayv1.ParentReference)
+	}{
+		{"core API group", func(ref *gatewayv1.ParentReference) { ref.Group = ptr.To(gatewayv1.Group("")) }},
+		{"Service parent", func(ref *gatewayv1.ParentReference) { ref.Kind = ptr.To(gatewayv1.Kind("Service")) }},
+		{"missing cross-namespace target", func(ref *gatewayv1.ParentReference) { ref.Namespace = nil }},
+		{"different Gateway", func(ref *gatewayv1.ParentReference) { ref.Name = "another-gateway" }},
+		{"different section", func(ref *gatewayv1.ParentReference) { ref.SectionName = first.SectionName }},
+		{"different port", func(ref *gatewayv1.ParentReference) { ref.Port = ptr.To(gatewayv1.PortNumber(80)) }},
+		{"missing port", func(ref *gatewayv1.ParentReference) { ref.Port = nil }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			other := second
+			test.change(&other)
+			check(t, false, status(first), status(other))
+		})
+	}
+}
+
+func TestRoutingParentsDeniedByMissingGrant(t *testing.T) {
+	const controllerName = "example.test/gateway"
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "routes", Generation: 2}}
+	parent := gatewayv1.ParentReference{Name: gatewayName, Namespace: ptr.To(gatewayv1.Namespace("gateways"))}
+	parents := []gatewayv1.ParentReference{parent}
+	route.Status.Parents = []gatewayv1.RouteParentStatus{{
+		ParentRef: parent, ControllerName: controllerName, Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},
+			{Type: "ResolvedRefs", Status: metav1.ConditionFalse, Reason: "RefNotPermitted", ObservedGeneration: 2},
+		},
+	}}
+	denied := func() bool {
+		return routingParentsDenied(route, controllerName, parents, gatewayv1.RouteReasonAccepted, gatewayv1.RouteReasonRefNotPermitted)
+	}
+	if !denied() {
+		t.Fatal("missing grant should leave the parent accepted and the backend reference unresolved")
+	}
+	accepted := &route.Status.Parents[0].Conditions[0]
+	accepted.Status, accepted.Reason = metav1.ConditionFalse, "NotAllowedByListeners"
+	if denied() {
+		t.Fatal("unresolved reference hid an unexpected attachment rejection")
+	}
 }
 
 func TestRoutingUpdatesRejectReplacedObjects(t *testing.T) {

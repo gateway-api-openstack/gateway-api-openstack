@@ -21,7 +21,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -153,16 +152,7 @@ func (s *openStackSuite) verifyRedirectTraffic(ctx context.Context, check redire
 }
 
 func (s *openStackSuite) probeRedirect(ctx context.Context, address, path string, statusCode int, location string) bool {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(address, "80")+path, nil)
-	if err != nil {
-		return false
-	}
-	request.Host = s.hostname
-	request.Close = true
-	// Keep this probe safe even when a caller supplies a different HTTP client.
-	client := *s.httpClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := client.Do(request)
+	response, err := s.requestVIP(ctx, address, httpMappingProbe{port: listenerPort, hostname: s.hostname, path: path})
 	if err != nil {
 		return false
 	}

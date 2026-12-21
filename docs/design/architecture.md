@@ -23,12 +23,7 @@ This project does not adopt or migrate its resources.
 - Existing OpenStack resources are not adopted.
 - Unsupported or unrepresentable behavior is rejected through status.
 
-The current profile supports multiple valid HTTP listeners and one selected HTTPRoute per Gateway.
-The Route can forward through one rule or use multiple rules that each redirect to a fixed hostname.
-It supports multiple parent Gateways, namespace-based attachment, authorized cross-namespace Service references, exact and wildcard hostnames, Exact or PathPrefix paths, and exact header matches.
-NodePort is the default member mode.
-[ADR 0007](adr/0007-direct-endpoint-members.md) adds opt-in IPv4 Endpoint mode for networks where Amphora can reach Pod addresses and receive their replies.
-Concurrent Routes, HTTPS programming, requested addresses, and backend policies remain outside the current profile.
+See the [current implementation](../../README.md#current-implementation) for supported listener, Route, and backend combinations.
 
 ## Design principles
 
@@ -371,17 +366,5 @@ It does not share this controller's Gateway graph.
 
 ## Open design decisions
 
-The [ADR index](adr/README.md) lists the decisions accepted for development.
-The following contracts still need design or verification:
-
-- public artifact registry, promotion, signing, and any future identity migration
-- per-Gateway infrastructure parameters and merge semantics
-- managed changes to worker security groups
-- shared resource identity, reference counting, and uninstall behavior
-- activation of concurrent routes and rules, partial validity, and ordering across different HTTP actions
-- an Octavia representation for weighted backend groups and their individual error responses
-- verification of certificate ownership in PKCS12, hostname selection, rotation, and rollback
-- the backend policy API, whole-Service and port overlap, and conflict status
-- support for additional CNI, routing, and address-family profiles beyond the IPv4 path in [ADR 0007](adr/0007-direct-endpoint-members.md)
-
-Implementation that changes one of these public or safety contracts requires a design decision and appropriate evidence.
+The [roadmap](../../ROADMAP.md) tracks open design work, including Route precedence, weighted backends, certificate ownership, backend policies, and release infrastructure.
+Changes to shared resource ownership, per-Gateway infrastructure settings, or the IPv4 network contract in [ADR 0007](adr/0007-direct-endpoint-members.md) require a design decision and evidence for the new behavior.
