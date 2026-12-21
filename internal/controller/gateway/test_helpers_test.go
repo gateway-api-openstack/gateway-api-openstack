@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	configv1alpha1 "github.com/gateway-api-openstack/gateway-api-openstack/api/v1alpha1"
@@ -68,14 +67,6 @@ func testConfig() Config {
 	}
 }
 
-func gatewayBindingAnnotations(cfg Config) map[string]string {
-	return map[string]string{
-
-		cfg.GatewayClusterIDAnnotation(): cfg.ClusterID,
-		cfg.GatewayProjectIDAnnotation(): cfg.OpenStackProjectID,
-	}
-}
-
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	return controllertest.Scheme(t)
@@ -87,10 +78,6 @@ func indexedFakeClientBuilder(scheme *runtime.Scheme, config Config) *controller
 
 func rawIndexedFakeClientBuilder(scheme *runtime.Scheme, config Config) *fake.ClientBuilder {
 	return controllertest.RawClientBuilder(scheme, config)
-}
-
-func supportedGatewayAPICRDs() []client.Object {
-	return controllertest.SupportedGatewayAPICRDs()
 }
 
 func testClassParameters() *configv1alpha1.OpenStackGatewayClassConfig {

@@ -30,6 +30,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayDeletionProgressRetainsFinalizerAndBinding(t *testing.T) {
@@ -43,7 +44,7 @@ func TestGatewayDeletionProgressRetainsFinalizerAndBinding(t *testing.T) {
 			Generation:        1,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{cfg.GatewayFinalizer()},
-			Annotations:       gatewayBindingAnnotations(cfg),
+			Annotations:       controllertest.GatewayBindingAnnotations(cfg),
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
@@ -87,7 +88,7 @@ func TestGatewayDeletionProgressRetainsFinalizerAndBinding(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(current, cfg.GatewayFinalizer()) {
 		t.Fatal("progressing deletion removed the Gateway finalizer")
 	}
-	for annotation, want := range gatewayBindingAnnotations(cfg) {
+	for annotation, want := range controllertest.GatewayBindingAnnotations(cfg) {
 		if got := current.Annotations[annotation]; got != want {
 			t.Errorf("Gateway annotation %q = %q, want %q", annotation, got, want)
 		}

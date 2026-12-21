@@ -27,6 +27,7 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayClassVersionConditionFailsClosed(t *testing.T) {
@@ -61,7 +62,7 @@ func TestGatewayClassVersionConditionFailsClosed(t *testing.T) {
 					Listeners:        []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}},
 				},
 			}
-			objects := append([]client.Object{gatewayClass, gateway}, supportedGatewayAPICRDs()...)
+			objects := append([]client.Object{gatewayClass, gateway}, controllertest.SupportedGatewayAPICRDs()...)
 			kubeClient := rawIndexedFakeClientBuilder(testScheme(t), cfg).
 				WithStatusSubresource(gateway).
 				WithObjects(objects...).

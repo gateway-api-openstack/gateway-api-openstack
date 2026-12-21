@@ -26,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -75,22 +74,12 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 	})
 	provider := &recordingProvider{}
 	r := newTestReconciler(Reconciler{Client: reader, APIReader: reader, Config: cfg, Coordinator: &graph.Coordinator{}}, provider)
-	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}
-	if _, err := r.Reconcile(t.Context(), request); err != nil {
-		t.Fatal(err)
-	}
-	current := &gatewayv1.HTTPRoute{}
-	if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
-		t.Fatal(err)
-	}
+	current := route.DeepCopy()
+	reconcileRoute(t, r, current, 1)
 	if !routeHasBindingAnnotations(cfg, current) || len(provider.Calls) != 0 {
 		t.Fatalf("redirect provisioned before durable binding: finalizers=%v calls=%d", current.Finalizers, len(provider.Calls))
 	}
-	for range 4 {
-		if _, err := r.Reconcile(t.Context(), request); err != nil {
-			t.Fatal(err)
-		}
-	}
+	reconcileRoute(t, r, current, 4)
 	specs := provider.RouteSpecs()
 	if len(specs) == 0 {
 		t.Fatal("redirect never reached the graph provider")
@@ -108,9 +97,6 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 		if match.Redirect == nil || match.Redirect.Prefix != wantTarget || match.Priority != 1-i {
 			t.Fatalf("redirect match on rule %d = %#v", i, match)
 		}
-	}
-	if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
-		t.Fatal(err)
 	}
 	if len(current.Status.Parents) != 1 {
 		t.Fatalf("parent statuses=%#v", current.Status.Parents)
@@ -135,14 +121,7 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 	if err := kube.Update(t.Context(), current); err != nil {
 		t.Fatal(err)
 	}
-	for range 5 {
-		if _, err := r.Reconcile(t.Context(), request); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
-		t.Fatal(err)
-	}
+	reconcileRoute(t, r, current, 5)
 	accepted := meta.FindStatusCondition(current.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionAccepted))
 	if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.ObservedGeneration != current.Generation ||
 		routeHasBindingAnnotations(cfg, current) || len(provider.DeletedRoutes()) != 1 {
@@ -151,126 +130,123 @@ func TestRedirectBindsBeforeProvisioningWithoutBackendReads(t *testing.T) {
 }
 
 func TestUnrepresentableRouteCannotReserveGateway(t *testing.T) {
-	for _, name := range []string{"header", "redirect prefix", "HTTPS hostname"} {
-		t.Run(name, func(t *testing.T) {
-			cfg := testConfig()
-			cfg.SupportsHTTPRedirects = true
-			class, gateway := providerRouteParentObjects(cfg)
-			route := mapperTestHTTPRoute(gateway.Namespace, "route", gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}, "backend")
-			route.UID, route.Generation = "route-uid", 1
-			wantReason := gatewayv1.RouteReasonUnsupportedValue
-			switch name {
-			case "header":
+	tests := []struct {
+		name      string
+		reason    gatewayv1.RouteConditionReason
+		configure func(*gatewayv1.Gateway, *gatewayv1.HTTPRoute, *gatewayv1.HTTPRoute)
+		correct   func(*gatewayv1.HTTPRoute)
+	}{
+		{
+			name: "header", reason: gatewayv1.RouteReasonUnsupportedValue,
+			configure: func(_ *gatewayv1.Gateway, route, _ *gatewayv1.HTTPRoute) {
 				route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{Headers: []gatewayv1.HTTPHeaderMatch{{Name: "x-list", Value: "one,two"}}}}
-			case "redirect prefix":
+			},
+			correct: func(route *gatewayv1.HTTPRoute) { route.Spec.Rules[0].Matches[0].Headers[0].Value = "one" },
+		},
+		{
+			name: "redirect prefix", reason: gatewayv1.RouteReasonUnsupportedValue,
+			configure: func(_ *gatewayv1.Gateway, route, _ *gatewayv1.HTTPRoute) {
 				route.Spec.Rules[0].BackendRefs = nil
-				route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{Type: gatewayv1.HTTPRouteFilterRequestRedirect, RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname(strings.Repeat("a.", 124) + "a"))}}}
-			case "HTTPS hostname":
+				route.Spec.Rules[0].Filters = []gatewayv1.HTTPRouteFilter{{
+					Type:            gatewayv1.HTTPRouteFilterRequestRedirect,
+					RequestRedirect: &gatewayv1.HTTPRequestRedirectFilter{Hostname: ptr.To(gatewayv1.PreciseHostname(strings.Repeat("a.", 124) + "a"))},
+				}}
+			},
+			correct: func(route *gatewayv1.HTTPRoute) {
+				route.Spec.Rules[0].Filters[0].RequestRedirect.Hostname = ptr.To(gatewayv1.PreciseHostname("target.example.test"))
+			},
+		},
+		{
+			name: "HTTPS hostname", reason: gatewayv1.RouteReasonNoMatchingListenerHostname,
+			configure: func(gateway *gatewayv1.Gateway, route, sibling *gatewayv1.HTTPRoute) {
 				gateway.Spec.Listeners[0].Hostname = ptr.To(gatewayv1.Hostname("http.example.test"))
 				gateway.Spec.Listeners = append(gateway.Spec.Listeners, gatewayv1.Listener{
 					Name: "https", Port: 443, Protocol: gatewayv1.HTTPSProtocolType, Hostname: ptr.To(gatewayv1.Hostname("tls.example.test")),
 					TLS: &gatewayv1.ListenerTLSConfig{CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "tls"}}},
 				})
 				route.Spec.Hostnames = []gatewayv1.Hostname{"tls.example.test"}
-				wantReason = gatewayv1.RouteReasonNoMatchingListenerHostname
-			}
-			// At the same timestamp the first Route wins by name, if its
-			// matches and action can actually be programmed.
-			valid := mapperTestHTTPRoute(gateway.Namespace, "second", route.Spec.ParentRefs[0], "backend")
-			valid.UID, valid.Generation = "second-uid", 1
-			if name == "HTTPS hostname" {
-				valid.Spec.ParentRefs = nil
-				for _, section := range []gatewayv1.SectionName{"http", "https"} {
-					ref := route.Spec.ParentRefs[0]
-					ref.SectionName = ptr.To(section)
-					valid.Spec.ParentRefs = append(valid.Spec.ParentRefs, ref)
-				}
-			}
+				ref := sibling.Spec.ParentRefs[0]
+				sibling.Spec.ParentRefs[0].SectionName = ptr.To(gatewayv1.SectionName("http"))
+				ref.SectionName = ptr.To(gatewayv1.SectionName("https"))
+				sibling.Spec.ParentRefs = append(sibling.Spec.ParentRefs, ref)
+			},
+			correct: func(route *gatewayv1.HTTPRoute) { route.Spec.Hostnames = []gatewayv1.Hostname{"http.example.test"} },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.SupportsHTTPRedirects = true
+			class, gateway := providerRouteParentObjects(cfg)
+			parent := gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}
+			// At the same timestamp, the first Route wins by name once it can be programmed.
+			route := mapperTestHTTPRoute(gateway.Namespace, "route", parent, "backend")
+			route.UID, route.Generation = "route-uid", 1
+			sibling := mapperTestHTTPRoute(gateway.Namespace, "second", parent, "backend")
+			sibling.UID, sibling.Generation = "second-uid", 1
+			tt.configure(gateway, route, sibling)
 			service, endpoints, node := validNodePortBackend(gateway.Namespace, "backend")
-			kube := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(class, gateway, route, valid, service, endpoints, node).Build()
+			kube := indexedFakeClientBuilder(testScheme(t), cfg).WithStatusSubresource(route).WithObjects(class, gateway, route, sibling, service, endpoints, node).Build()
 			provider := &recordingProvider{}
 			r := newTestReconciler(Reconciler{Client: kube, APIReader: kube, Config: cfg, Coordinator: &graph.Coordinator{}}, provider)
-			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}
-			for range 2 {
-				if _, err := r.Reconcile(t.Context(), request); err != nil {
-					t.Fatal(err)
-				}
+
+			reconcileRoute(t, r, route, 2)
+			if routeHasBindingAnnotations(cfg, route) || len(route.Finalizers) != 0 || len(provider.Calls) != 0 {
+				t.Fatalf("unrepresentable input acquired resources: annotations=%v finalizers=%v calls=%d", route.Annotations, route.Finalizers, len(provider.Calls))
 			}
-			current := &gatewayv1.HTTPRoute{}
-			if err := kube.Get(t.Context(), request.NamespacedName, current); err != nil {
-				t.Fatal(err)
+			if len(route.Status.Parents) != 1 {
+				t.Fatalf("missing rejection: %#v", route.Status)
 			}
-			if routeHasBindingAnnotations(cfg, current) || len(current.Finalizers) != 0 || len(provider.Calls) != 0 {
-				t.Fatalf("unrepresentable input acquired resources: annotations=%v finalizers=%v calls=%d", current.Annotations, current.Finalizers, len(provider.Calls))
+			accepted := meta.FindStatusCondition(route.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionAccepted))
+			if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != string(tt.reason) {
+				t.Fatalf("Accepted = %#v, want False/%s", accepted, tt.reason)
 			}
-			if len(current.Status.Parents) != 1 {
-				t.Fatalf("missing rejection: %#v", current.Status)
-			}
-			accepted := meta.FindStatusCondition(current.Status.Parents[0].Conditions, string(gatewayv1.RouteConditionAccepted))
-			if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != string(wantReason) {
-				t.Fatalf("rejection=%#v", accepted)
-			}
-			request.NamespacedName = client.ObjectKeyFromObject(valid)
-			for range 4 {
-				if _, err := r.Reconcile(t.Context(), request); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if len(provider.RouteSpecs()) == 0 {
+
+			reconcileRoute(t, r, sibling, 4)
+			specs := provider.RouteSpecs()
+			if len(specs) == 0 {
 				t.Fatal("an unrepresentable Route blocked its eligible sibling")
 			}
-			for _, spec := range provider.RouteSpecs() {
-				if spec.Identity.RouteUID != string(valid.UID) {
+			for _, spec := range specs {
+				if spec.Identity.RouteUID != string(sibling.UID) {
 					t.Fatalf("programmed unexpected Route %#v", spec.Identity)
 				}
 			}
-			if name == "HTTPS hostname" {
-				if err := kube.Get(t.Context(), request.NamespacedName, valid); err != nil {
-					t.Fatal(err)
-				}
-				if len(valid.Status.Parents) != 2 {
-					t.Fatalf("expected status for each section: %#v", valid.Status.Parents)
-				}
-				for _, parent := range valid.Status.Parents {
-					want := metav1.ConditionFalse
-					if ptr.Deref(parent.ParentRef.SectionName, "") == "http" {
-						want = metav1.ConditionTrue
-					}
-					accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
-					if accepted == nil || accepted.Status != want {
-						t.Fatalf("parent %#v Accepted = %#v, want %s", parent.ParentRef, accepted, want)
-					}
-					refs := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
-					if refs == nil || refs.Status != metav1.ConditionTrue || refs.Reason != string(gatewayv1.RouteReasonResolvedRefs) || refs.ObservedGeneration != valid.Generation {
-						t.Fatalf("parent %#v ResolvedRefs = %#v, want current resolved references", parent.ParentRef, refs)
-					}
-				}
-			}
-			// Once corrected, the first Route is eligible again.
-			switch name {
-			case "header":
-				current.Spec.Rules[0].Matches[0].Headers[0].Value = "one"
-			case "redirect prefix":
-				current.Spec.Rules[0].Filters[0].RequestRedirect.Hostname = ptr.To(gatewayv1.PreciseHostname("target.example.test"))
-			case "HTTPS hostname":
-				current.Spec.Hostnames = []gatewayv1.Hostname{"http.example.test"}
-			}
-			current.Generation++
-			if err := kube.Update(t.Context(), current); err != nil {
+			assertSiblingParentStatus(t, sibling, cfg.ControllerName)
+
+			tt.correct(route)
+			route.Generation++
+			if err := kube.Update(t.Context(), route); err != nil {
 				t.Fatal(err)
 			}
-			for _, candidate := range []*gatewayv1.HTTPRoute{valid, current} {
-				request.NamespacedName = client.ObjectKeyFromObject(candidate)
-				for range 4 {
-					if _, err := r.Reconcile(t.Context(), request); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			specs := provider.RouteSpecs()
-			if specs[len(specs)-1].Identity.RouteUID != string(current.UID) || len(provider.DeletedRoutes()) != 1 {
+			reconcileRoute(t, r, sibling, 4)
+			reconcileRoute(t, r, route, 4)
+			specs = provider.RouteSpecs()
+			if specs[len(specs)-1].Identity.RouteUID != string(route.UID) || len(provider.DeletedRoutes()) != 1 {
 				t.Fatalf("corrected Route did not regain precedence: last=%#v, deletes=%#v", specs[len(specs)-1].Identity, provider.DeletedRoutes())
 			}
 		})
+	}
+}
+
+func assertSiblingParentStatus(t *testing.T, route *gatewayv1.HTTPRoute, controllerName gatewayv1.GatewayController) {
+	t.Helper()
+	if len(route.Status.Parents) != len(route.Spec.ParentRefs) {
+		t.Fatalf("expected status for each parent: %#v", route.Status.Parents)
+	}
+	for _, ref := range route.Spec.ParentRefs {
+		parent := findRouteParentStatus(route, controllerName, ref)
+		if parent == nil {
+			t.Fatalf("missing parent %#v in %#v", ref, route.Status.Parents)
+		}
+		want := metav1.ConditionTrue
+		if ptr.Deref(ref.SectionName, "") == "https" {
+			want = metav1.ConditionFalse
+		}
+		accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
+		if accepted == nil || accepted.Status != want || accepted.ObservedGeneration != route.Generation {
+			t.Fatalf("parent %#v Accepted = %#v, want current %s", ref, accepted, want)
+		}
+		assertResolvedRefs(t, *parent, route.Generation, gatewayv1.RouteReasonResolvedRefs)
 	}
 }

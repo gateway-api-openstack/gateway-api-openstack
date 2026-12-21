@@ -36,6 +36,7 @@ import (
 
 	configv1alpha1 "github.com/gateway-api-openstack/gateway-api-openstack/api/v1alpha1"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayClassReconcileAcceptsWithoutOverstatingConformance(t *testing.T) {
@@ -173,9 +174,9 @@ func TestGatewayClassReconcileRejectsParametersRef(t *testing.T) {
 }
 
 func TestGatewayClassReconcileReportsUnsupportedGatewayAPIVersion(t *testing.T) {
-	experimentalMismatch := gatewayAPICRD("xbackendtrafficpolicies.gateway.networking.x-k8s.io", "v2.0.0")
+	experimentalMismatch := controllertest.GatewayAPICRD("xbackendtrafficpolicies.gateway.networking.x-k8s.io", "v2.0.0")
 	experimentalMismatch.Spec.Group = gatewayAPIExperimentalGroup
-	terminatingRouteCRD := gatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion)
+	terminatingRouteCRD := controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion)
 	now := metav1.Now()
 	terminatingRouteCRD.DeletionTimestamp = &now
 	terminatingRouteCRD.Finalizers = []string{"test.example/finalizer"}
@@ -187,63 +188,63 @@ func TestGatewayClassReconcileReportsUnsupportedGatewayAPIVersion(t *testing.T) 
 		{
 			name: "required CRD is missing",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 			},
 			wantMessage: "httproutes.gateway.networking.k8s.io is not installed",
 		},
 		{
 			name: "ReferenceGrant CRD is missing",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 			},
 			wantMessage: "referencegrants.gateway.networking.k8s.io is not installed",
 		},
 		{
 			name: "ReferenceGrant CRD uses a different version",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("referencegrants.gateway.networking.k8s.io", "v1.5.0"),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", "v1.5.0"),
 			},
 			wantMessage: "referencegrants.gateway.networking.k8s.io uses bundle version v1.5.0",
 		},
 		{
 			name: "annotation is missing",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("httproutes.gateway.networking.k8s.io", ""),
-				gatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", ""),
+				controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 			},
 			wantMessage: "httproutes.gateway.networking.k8s.io has no bundle version annotation",
 		},
 		{
 			name: "required CRDs use mixed versions",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", "v1.5.0"),
-				gatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", "v1.5.0"),
+				controllertest.GatewayAPICRD("httproutes.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 			},
 			wantMessage: "gateways.gateway.networking.k8s.io uses bundle version v1.5.0",
 		},
 		{
 			name: "another Gateway API CRD uses an unknown version",
 			definitions: append(
-				supportedGatewayAPICRDs(),
-				gatewayAPICRD("grpcroutes.gateway.networking.k8s.io", "v2.0.0"),
+				controllertest.SupportedGatewayAPICRDs(),
+				controllertest.GatewayAPICRD("grpcroutes.gateway.networking.k8s.io", "v2.0.0"),
 			),
 			wantMessage: "grpcroutes.gateway.networking.k8s.io uses bundle version v2.0.0",
 		},
 		{
 			name: "experimental Gateway API CRD uses an unknown version",
 			definitions: append(
-				supportedGatewayAPICRDs(),
+				controllertest.SupportedGatewayAPICRDs(),
 				experimentalMismatch,
 			),
 			wantMessage: "xbackendtrafficpolicies.gateway.networking.x-k8s.io uses bundle version v2.0.0",
@@ -251,10 +252,10 @@ func TestGatewayClassReconcileReportsUnsupportedGatewayAPIVersion(t *testing.T) 
 		{
 			name: "required CRD is being deleted",
 			definitions: []client.Object{
-				gatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
-				gatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gatewayclasses.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("gateways.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 				terminatingRouteCRD,
-				gatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
+				controllertest.GatewayAPICRD("referencegrants.gateway.networking.k8s.io", gatewayconsts.BundleVersion),
 			},
 			wantMessage: "httproutes.gateway.networking.k8s.io is being deleted",
 		},
@@ -307,7 +308,7 @@ func TestGatewayClassUnsupportedVersionRequeuesAndRecoversWithoutWatch(t *testin
 	}
 	reconciler, kubeClient := newGatewayClassReconcilerWithCRDs(
 		t,
-		unsupportedGatewayAPICRDs(),
+		controllertest.MixedGatewayAPICRDs(),
 		gatewayClass,
 	)
 
@@ -371,7 +372,7 @@ func TestGatewayClassVersionMismatchTakesPrecedenceOverParametersRef(t *testing.
 			},
 		},
 	}
-	reconciler, kubeClient := newGatewayClassReconcilerWithCRDs(t, unsupportedGatewayAPICRDs(), gatewayClass)
+	reconciler, kubeClient := newGatewayClassReconcilerWithCRDs(t, controllertest.MixedGatewayAPICRDs(), gatewayClass)
 
 	reconcileGatewayClass(t, reconciler, gatewayClass.Name)
 
@@ -627,12 +628,12 @@ func TestGatewayClassRequestsForGatewayAPICRD(t *testing.T) {
 			t.Fatalf("requests for %s = %#v, want %#v", name, requests, want)
 		}
 	}
-	otherGroup := gatewayAPICRD("widgets.example.com", gatewayconsts.BundleVersion)
+	otherGroup := controllertest.GatewayAPICRD("widgets.example.com", gatewayconsts.BundleVersion)
 	otherGroup.Spec.Group = "example.com"
 	if requests := reconciler.gatewayClassRequestsForGatewayAPICRD(context.Background(), otherGroup); requests != nil {
 		t.Fatalf("requests for another API group = %#v, want nil", requests)
 	}
-	nestedGroup := gatewayAPICRD("widgets.foo.gateway.networking.k8s.io", gatewayconsts.BundleVersion)
+	nestedGroup := controllertest.GatewayAPICRD("widgets.foo.gateway.networking.k8s.io", gatewayconsts.BundleVersion)
 	nestedGroup.Spec.Group = "foo.gateway.networking.k8s.io"
 	if requests := reconciler.gatewayClassRequestsForGatewayAPICRD(context.Background(), nestedGroup); requests != nil {
 		t.Fatalf("requests for a suffix-matching API group = %#v, want nil", requests)
@@ -641,7 +642,7 @@ func TestGatewayClassRequestsForGatewayAPICRD(t *testing.T) {
 
 func newGatewayClassReconciler(t *testing.T, objects ...client.Object) (*Reconciler, client.Client) {
 	t.Helper()
-	return newGatewayClassReconcilerWithCRDs(t, supportedGatewayAPICRDs(), objects...)
+	return newGatewayClassReconcilerWithCRDs(t, controllertest.SupportedGatewayAPICRDs(), objects...)
 }
 
 func newGatewayClassReconcilerWithCRDs(
@@ -673,27 +674,6 @@ func newGatewayClassReconcilerWithCRDs(
 		Config:           Config{ControllerName: gatewayv1.GatewayController("example.com/gateway-api-openstack")},
 	}
 	return reconciler, kubeClient
-}
-
-func supportedGatewayAPICRDs() []client.Object {
-	definitions := make([]client.Object, 0, len(requiredGatewayAPICRDs))
-	for _, name := range requiredGatewayAPICRDs {
-		definitions = append(definitions, gatewayAPICRD(name, gatewayconsts.BundleVersion))
-	}
-	return definitions
-}
-
-func gatewayAPICRD(name, bundleVersion string) *apiextensionsv1.CustomResourceDefinition {
-	annotations := map[string]string{}
-	if bundleVersion != "" {
-		annotations[gatewayconsts.BundleVersionAnnotation] = bundleVersion
-	}
-	return &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: annotations},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: gatewayv1.GroupName,
-		},
-	}
 }
 
 type listFailingReader struct {

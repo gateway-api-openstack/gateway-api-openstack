@@ -19,12 +19,10 @@ package httproute
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,11 +31,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayconsts "sigs.k8s.io/gateway-api/pkg/consts"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	gatewaycontroller "github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/gateway"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestHTTPRouteMutationBoundaryChecksLiveGatewayAPIVersion(t *testing.T) {
@@ -57,7 +55,7 @@ func TestHTTPRouteMutationBoundaryChecksLiveGatewayAPIVersion(t *testing.T) {
 	cachedClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithObjects(gatewayClass, gateway, route, service, endpointSlice, node).
 		Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client:    cachedClient,
@@ -94,7 +92,7 @@ func TestHTTPRouteReconcileChecksLiveVersionBeforeDetach(t *testing.T) {
 		WithStatusSubresource(route).
 		WithObjects(gatewayClass, gateway, route).
 		Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -342,7 +340,7 @@ func TestUnsupportedGatewayAPIVersionAllowsDeletion(t *testing.T) {
 	route, _ := deletingBoundRoute(cfg)
 	objects := append(
 		[]client.Object{unsupportedVersionGatewayClass(cfg), gateway, route},
-		unsupportedGatewayAPICRDs()...,
+		controllertest.MixedGatewayAPICRDs()...,
 	)
 	kubeClient := indexedFakeClientBuilder(testScheme(t), cfg).
 		WithStatusSubresource(gateway, route).
@@ -390,7 +388,7 @@ func TestUnsupportedGatewayAPIVersionAllowsControllerHandoffCleanup(t *testing.T
 		WithStatusSubresource(gateway, route).
 		WithObjects(otherClass, gateway, route).
 		Build()
-	liveReader := liveReaderWithUnsupportedVersion(cachedClient)
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, MixedBundle: true}
 	provider := &recordingProvider{}
 	gatewayReconciler := newTestGatewayReconciler(gatewaycontroller.Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -419,8 +417,8 @@ func TestUnsupportedGatewayAPIVersionAllowsControllerHandoffCleanup(t *testing.T
 	if _, err := routeReconciler.Reconcile(context.Background(), routeRequest); err != nil {
 		t.Fatalf("resume HTTPRoute handoff cleanup: %v", err)
 	}
-	if liveReader.crdListCalls != 0 {
-		t.Fatalf("HTTPRoute handoff cleanup listed Gateway API CRDs %d times, want 0", liveReader.crdListCalls)
+	if got := liveReader.MixedBundleLists.Load(); got != 0 {
+		t.Fatalf("HTTPRoute handoff cleanup listed Gateway API CRDs %d times, want 0", got)
 	}
 	if _, err := gatewayReconciler.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: client.ObjectKeyFromObject(gateway),
@@ -451,7 +449,7 @@ func TestVersionMismatchDoesNotTrustCachedControllerHandoff(t *testing.T) {
 		WithStatusSubresource(gateway, route).
 		WithObjects(cachedClass, gateway, route).
 		Build()
-	liveReader := &unsupportedGatewayAPIVersionReader{Client: cachedClient, gatewayClass: liveClass}
+	liveReader := &controllertest.VersionReader{Reader: cachedClient, GatewayClass: liveClass, MixedBundle: true}
 	provider := &recordingProvider{}
 	gatewayReconciler := newTestGatewayReconciler(gatewaycontroller.Reconciler{
 		Client: cachedClient, APIReader: liveReader,
@@ -516,9 +514,7 @@ func TestVersionMismatchDoesNotWriteStatusAfterLiveVersionRecovery(t *testing.T)
 		WithStatusSubresource(gateway, route).
 		WithObjects(cachedClass, gateway, route).
 		Build()
-	liveReader := &unsupportedGatewayAPIVersionReader{
-		Client: kubeClient, gatewayClass: liveClass, useClientCRDs: true,
-	}
+	liveReader := &controllertest.VersionReader{Reader: kubeClient, GatewayClass: liveClass}
 	gatewayReconciler := newTestGatewayReconciler(gatewaycontroller.Reconciler{
 		Client: kubeClient, APIReader: liveReader,
 		Coordinator: &graph.Coordinator{}, Config: cfg,
@@ -573,9 +569,7 @@ func TestVersionMismatchDoesNotWriteStatusAfterLiveControllerHandoff(t *testing.
 		WithStatusSubresource(gateway, route).
 		WithObjects(cachedClass, gateway, route).
 		Build()
-	liveReader := &unsupportedGatewayAPIVersionReader{
-		Client: kubeClient, gatewayClass: liveClass, useClientCRDs: true,
-	}
+	liveReader := &controllertest.VersionReader{Reader: kubeClient, GatewayClass: liveClass}
 	gatewayReconciler := newTestGatewayReconciler(gatewaycontroller.Reconciler{
 		Client: kubeClient, APIReader: liveReader,
 		Coordinator: &graph.Coordinator{}, Config: cfg,
@@ -628,9 +622,7 @@ func TestHTTPRouteBindingChecksControllerOwnershipAgainAfterEnsure(t *testing.T)
 		WithStatusSubresource(route).
 		WithObjects(gatewayClass, gateway, route, service, endpointSlice, node).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: gatewayClass.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -675,9 +667,7 @@ func TestHTTPRouteProviderMutationRechecksControllerOwnership(t *testing.T) {
 		WithStatusSubresource(route).
 		WithObjects(gatewayClass, gateway, route, service, endpointSlice, node).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: gatewayClass.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -712,7 +702,7 @@ func TestHTTPRouteProviderMutationRechecksGatewayBinding(t *testing.T) {
 		WithStatusSubresource(route).
 		WithObjects(gatewayClass, gateway, route, service, endpointSlice, node).
 		Build()
-	liveReader := &gatewayBindingFlipReader{Client: kubeClient, afterFirst: changedGateway}
+	liveReader := &controllertest.GatewayAfterFirstRead{Reader: kubeClient, Gateway: changedGateway}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -744,9 +734,7 @@ func TestHTTPRouteBindingMutationRechecksControllerOwnership(t *testing.T) {
 		WithStatusSubresource(route).
 		WithObjects(gatewayClass, gateway, route, service, endpointSlice, node).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: gatewayClass.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
 		Coordinator: &graph.Coordinator{}, Config: cfg,
@@ -900,67 +888,6 @@ func unsupportedVersionGatewayClass(cfg Config) *gatewayv1.GatewayClass {
 	}
 }
 
-func unsupportedGatewayAPICRDs() []client.Object {
-	definitions := supportedGatewayAPICRDs()
-	for _, definition := range definitions {
-		if definition.GetName() == "httproutes.gateway.networking.k8s.io" {
-			definition.SetAnnotations(map[string]string{gatewayconsts.BundleVersionAnnotation: "v1.5.0"})
-		}
-	}
-	return definitions
-}
-
-type gatewayClassFlipReader struct {
-	client.Client
-	mu         sync.Mutex
-	className  string
-	classGets  int
-	afterFirst *gatewayv1.GatewayClass
-}
-
-type gatewayBindingFlipReader struct {
-	client.Client
-	mu          sync.Mutex
-	gatewayGets int
-	afterFirst  *gatewayv1.Gateway
-}
-
-func (r *gatewayBindingFlipReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	if gateway, ok := object.(*gatewayv1.Gateway); ok && key == client.ObjectKeyFromObject(r.afterFirst) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.gatewayGets++
-		if r.gatewayGets > 1 {
-			r.afterFirst.DeepCopyInto(gateway)
-			return nil
-		}
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
-func (r *gatewayClassFlipReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	if gatewayClass, ok := object.(*gatewayv1.GatewayClass); ok && key.Name == r.className {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.classGets++
-		if r.classGets > 1 {
-			r.afterFirst.DeepCopyInto(gatewayClass)
-			return nil
-		}
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
 type liveObjectOverrideReader struct {
 	client.Client
 	gateway *gatewayv1.Gateway
@@ -992,60 +919,4 @@ func (r *liveObjectOverrideReader) Get(
 		}
 	}
 	return r.Client.Get(ctx, key, object, opts...)
-}
-
-type unsupportedGatewayAPIVersionReader struct {
-	client.Client
-	gatewayClass  *gatewayv1.GatewayClass
-	useClientCRDs bool
-	crdListCalls  int
-}
-
-func (r *unsupportedGatewayAPIVersionReader) Get(
-	ctx context.Context,
-	key client.ObjectKey,
-	object client.Object,
-	opts ...client.GetOption,
-) error {
-	gatewayClass, ok := object.(*gatewayv1.GatewayClass)
-	if ok && r.gatewayClass != nil && key.Name == r.gatewayClass.Name {
-		r.gatewayClass.DeepCopyInto(gatewayClass)
-		return nil
-	}
-	return r.Client.Get(ctx, key, object, opts...)
-}
-
-func (r *unsupportedGatewayAPIVersionReader) List(
-	ctx context.Context,
-	list client.ObjectList,
-	opts ...client.ListOption,
-) error {
-	definitions, ok := list.(*apiextensionsv1.CustomResourceDefinitionList)
-	metadata, metadataOK := list.(*metav1.PartialObjectMetadataList)
-	if (!ok && !metadataOK) || r.useClientCRDs {
-		return r.Client.List(ctx, list, opts...)
-	}
-	r.crdListCalls++
-	if ok {
-		definitions.Items = nil
-	}
-	if metadataOK {
-		metadata.Items = nil
-	}
-	for _, object := range unsupportedGatewayAPICRDs() {
-		definition := object.(*apiextensionsv1.CustomResourceDefinition)
-		if ok {
-			definitions.Items = append(definitions.Items, *definition.DeepCopy())
-		}
-		if metadataOK {
-			metadata.Items = append(metadata.Items, metav1.PartialObjectMetadata{
-				ObjectMeta: *definition.ObjectMeta.DeepCopy(),
-			})
-		}
-	}
-	return nil
-}
-
-func liveReaderWithUnsupportedVersion(kubeClient client.Client) *unsupportedGatewayAPIVersionReader {
-	return &unsupportedGatewayAPIVersionReader{Client: kubeClient}
 }

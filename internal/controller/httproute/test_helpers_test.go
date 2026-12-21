@@ -22,7 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -80,10 +83,46 @@ func testConfig() Config {
 	}
 }
 
-func gatewayBindingAnnotations(cfg Config, _ string) map[string]string {
-	return map[string]string{
-		cfg.GatewayClusterIDAnnotation(): cfg.ClusterID,
-		cfg.GatewayProjectIDAnnotation(): cfg.OpenStackProjectID,
+// reconcileRoute runs the requested reconciliation steps and reads the persisted Route.
+func reconcileRoute(t *testing.T, r *Reconciler, route *gatewayv1.HTTPRoute, steps int) {
+	t.Helper()
+	key := client.ObjectKeyFromObject(route)
+	for range steps {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("reconcile HTTPRoute %s: %v", key, err)
+		}
+	}
+	if err := r.Get(t.Context(), key, route); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func findRouteParentStatus(route *gatewayv1.HTTPRoute, name gatewayv1.GatewayController, ref gatewayv1.ParentReference) *gatewayv1.RouteParentStatus {
+	for i := range route.Status.Parents {
+		parent := &route.Status.Parents[i]
+		if parent.ControllerName == name && controller.ParentRefsEqual(parent.ParentRef, route.Namespace, ref, route.Namespace) {
+			return parent
+		}
+	}
+	return nil
+}
+
+func findRouteParentCondition(route *gatewayv1.HTTPRoute, name gatewayv1.GatewayController, ref gatewayv1.ParentReference, conditionType string) *metav1.Condition {
+	if parent := findRouteParentStatus(route, name, ref); parent != nil {
+		return meta.FindStatusCondition(parent.Conditions, conditionType)
+	}
+	return nil
+}
+
+func assertResolvedRefs(t *testing.T, parent gatewayv1.RouteParentStatus, generation int64, reason gatewayv1.RouteConditionReason) {
+	t.Helper()
+	want := metav1.ConditionFalse
+	if reason == gatewayv1.RouteReasonResolvedRefs {
+		want = metav1.ConditionTrue
+	}
+	resolved := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+	if resolved == nil || resolved.Status != want || resolved.Reason != string(reason) || resolved.ObservedGeneration != generation {
+		t.Fatalf("parent %#v ResolvedRefs = %#v, want %s/%s at generation %d", parent.ParentRef, resolved, want, reason, generation)
 	}
 }
 
@@ -102,10 +141,6 @@ func indexedFakeClientBuilder(scheme *runtime.Scheme, config Config) *controller
 
 func rawIndexedFakeClientBuilder(scheme *runtime.Scheme, config Config) *fake.ClientBuilder {
 	return controllertest.RawClientBuilder(scheme, config)
-}
-
-func supportedGatewayAPICRDs() []client.Object {
-	return controllertest.SupportedGatewayAPICRDs()
 }
 
 func testBoundTopology() classconfig.Resolved {

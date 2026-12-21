@@ -56,6 +56,36 @@ func BoundTopology() classconfig.Resolved {
 	}
 }
 
+// GatewayBindingAnnotations returns the cluster and project identity for a bound Gateway.
+func GatewayBindingAnnotations(cfg controller.Config) map[string]string {
+	return map[string]string{
+		cfg.GatewayClusterIDAnnotation(): cfg.ClusterID,
+		cfg.GatewayProjectIDAnnotation(): cfg.OpenStackProjectID,
+	}
+}
+
+// ProgrammedGateway returns a fresh HTTP Gateway with its cluster and project binding.
+func ProgrammedGateway(cfg controller.Config) *gatewayv1.Gateway {
+	return &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "edge", UID: "gateway-uid", Generation: 1,
+			Finalizers:  []string{cfg.GatewayFinalizer()},
+			Annotations: GatewayBindingAnnotations(cfg),
+		},
+		Spec: gatewayv1.GatewaySpec{
+			GatewayClassName: "openstack",
+			Listeners:        []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}},
+		},
+		Status: gatewayv1.GatewayStatus{Conditions: []metav1.Condition{{
+			Type:               string(gatewayv1.GatewayConditionProgrammed),
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: 1,
+			Reason:             string(gatewayv1.GatewayReasonProgrammed),
+			LastTransitionTime: metav1.Now(),
+		}}},
+	}
+}
+
 // CompleteGatewayTopology completes an identity-bound fixture without replacing an existing topology binding.
 func CompleteGatewayTopology(cfg controller.Config, gateway *gatewayv1.Gateway) {
 	if controller.HasGatewayTopologyBinding(cfg, gateway) {

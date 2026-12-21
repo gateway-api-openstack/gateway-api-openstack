@@ -38,13 +38,6 @@ func testConfig() Config {
 	}
 }
 
-func gatewayBindingAnnotations(cfg Config, _ string) map[string]string {
-	return map[string]string{
-		cfg.GatewayClusterIDAnnotation(): cfg.ClusterID,
-		cfg.GatewayProjectIDAnnotation(): cfg.OpenStackProjectID,
-	}
-}
-
 func applyRouteBinding(cfg Config, route *gatewayv1.HTTPRoute, gateway *gatewayv1.Gateway) {
 	if err := controller.SetRouteBinding(cfg, route, controller.RouteBinding{Identity: controller.RouteIdentity(cfg, gateway, route), Lifecycle: controller.RouteAttached}); err != nil {
 		panic(err)

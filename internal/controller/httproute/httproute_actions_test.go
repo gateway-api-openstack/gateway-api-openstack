@@ -26,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -172,45 +171,37 @@ func TestUnprogrammableRoutesDoNotBindOrProvision(t *testing.T) {
 					t.Fatalf("unsupported action error=%v", err)
 				}
 			}
-			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}
-			for range 2 {
-				if _, err := r.Reconcile(t.Context(), request); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var current gatewayv1.HTTPRoute
-			if err := kubeClient.Get(t.Context(), request.NamespacedName, &current); err != nil {
-				t.Fatal(err)
-			}
+			current := route.DeepCopy()
+			reconcileRoute(t, r, current, 2)
 			if !apiequality.Semantic.DeepEqual(current.Annotations, route.Annotations) || !apiequality.Semantic.DeepEqual(current.Finalizers, route.Finalizers) || len(current.Status.Parents) != 2 {
 				t.Fatalf("unprogrammable route acquired binding metadata or lost foreign status: %#v", current)
 			}
-			for _, parent := range current.Status.Parents {
-				if parent.ControllerName == foreignParent.ControllerName {
-					if !apiequality.Semantic.DeepEqual(parent, foreignParent) {
-						t.Fatalf("foreign parent status changed: got=%#v want=%#v", parent, foreignParent)
-					}
-					continue
-				}
-				acceptedStatus, acceptedReason := metav1.ConditionFalse, gatewayv1.RouteReasonUnsupportedValue
-				if test.acceptedReason != "" {
-					acceptedReason = test.acceptedReason
-				}
-				resolvedStatus, resolvedReason := metav1.ConditionUnknown, gatewayv1.RouteReasonPending
-				if test.resolvedReason != "" {
-					acceptedStatus, acceptedReason = metav1.ConditionTrue, gatewayv1.RouteReasonAccepted
-					resolvedStatus, resolvedReason = metav1.ConditionFalse, test.resolvedReason
-				}
-				accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
-				if accepted == nil || accepted.Status != acceptedStatus || accepted.Reason != string(acceptedReason) || accepted.ObservedGeneration != route.Generation {
-					t.Fatalf("Accepted condition=%#v", accepted)
-				}
-				resolved := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
-				if resolved == nil || resolved.Status != resolvedStatus || resolved.Reason != string(resolvedReason) || resolved.ObservedGeneration != route.Generation {
-					t.Fatalf("ResolvedRefs condition=%#v", resolved)
-				}
+			foreign := findRouteParentStatus(current, foreignParent.ControllerName, foreignParent.ParentRef)
+			if foreign == nil || !apiequality.Semantic.DeepEqual(*foreign, foreignParent) {
+				t.Fatalf("foreign parent status changed: got=%#v want=%#v", foreign, foreignParent)
 			}
-			if len(provider.GatewaySpecs())+len(provider.RouteSpecs())+len(provider.DeletedGateways())+len(provider.DeletedRoutes()) != 0 {
+			parent := findRouteParentStatus(current, cfg.ControllerName, route.Spec.ParentRefs[0])
+			if parent == nil {
+				t.Fatalf("missing parent status for %s: %#v", cfg.ControllerName, current.Status)
+			}
+			acceptedStatus, acceptedReason := metav1.ConditionFalse, gatewayv1.RouteReasonUnsupportedValue
+			if test.acceptedReason != "" {
+				acceptedReason = test.acceptedReason
+			}
+			resolvedStatus, resolvedReason := metav1.ConditionUnknown, gatewayv1.RouteReasonPending
+			if test.resolvedReason != "" {
+				acceptedStatus, acceptedReason = metav1.ConditionTrue, gatewayv1.RouteReasonAccepted
+				resolvedStatus, resolvedReason = metav1.ConditionFalse, test.resolvedReason
+			}
+			accepted := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionAccepted))
+			if accepted == nil || accepted.Status != acceptedStatus || accepted.Reason != string(acceptedReason) || accepted.ObservedGeneration != route.Generation {
+				t.Fatalf("Accepted condition=%#v", accepted)
+			}
+			resolved := meta.FindStatusCondition(parent.Conditions, string(gatewayv1.RouteConditionResolvedRefs))
+			if resolved == nil || resolved.Status != resolvedStatus || resolved.Reason != string(resolvedReason) || resolved.ObservedGeneration != route.Generation {
+				t.Fatalf("ResolvedRefs condition=%#v", resolved)
+			}
+			if len(provider.Calls) != 0 {
 				t.Fatal("unprogrammable route called the cloud provider")
 			}
 		})
