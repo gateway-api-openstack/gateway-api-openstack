@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/octavia"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/loadbalancers"
 )
@@ -36,7 +37,7 @@ func TestGatewayGraphCreatesOnlyAfterReferencedFrontendValidation(t *testing.T) 
 			name = "listener traffic allowed"
 		}
 		t.Run(name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
@@ -54,7 +55,7 @@ func TestGatewayGraphCreatesOnlyAfterReferencedFrontendValidation(t *testing.T) 
 						t.Fatalf("created load balancer without referenced security groups: %#v", body)
 					}
 					w.WriteHeader(http.StatusCreated)
-					safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "lb-1", "project_id": "project-a"}})
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "lb-1", "project_id": "project-a"}})
 					return
 				}
 				if request.Method != http.MethodGet {
@@ -62,28 +63,28 @@ func TestGatewayGraphCreatesOnlyAfterReferencedFrontendValidation(t *testing.T) 
 				}
 				switch request.URL.Path {
 				case "/":
-					safetyWriteJSON(t, w, map[string]any{"versions": []any{map[string]string{"id": "v2.29", "status": "CURRENT"}}})
+					openstacktest.WriteJSON(t, w, map[string]any{"versions": []any{map[string]string{"id": "v2.29", "status": "CURRENT"}}})
 				case "/lbaas/providers":
-					safetyWriteJSON(t, w, map[string]any{"providers": []any{map[string]string{"name": "amphora"}}})
+					openstacktest.WriteJSON(t, w, map[string]any{"providers": []any{map[string]string{"name": "amphora"}}})
 				case "/lbaas/loadbalancers":
-					safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
 				case "/floatingips":
-					safetyWriteJSON(t, w, map[string]any{"floatingips": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{}})
 				case "/subnets/vip-subnet":
-					safetyWriteJSON(t, w, map[string]any{"subnet": map[string]any{"id": "vip-subnet", "network_id": "private-net", "project_id": "project-a", "cidr": "192.0.2.0/24", "ip_version": 4}})
+					openstacktest.WriteJSON(t, w, map[string]any{"subnet": map[string]any{"id": "vip-subnet", "network_id": "private-net", "project_id": "project-a", "cidr": "192.0.2.0/24", "ip_version": 4}})
 				case "/security-groups/sg-a":
 					rules := []any{}
 					if allowed {
 						rules = append(rules, map[string]any{"direction": "ingress", "ethertype": "IPv4", "protocol": "tcp", "port_range_min": 80, "port_range_max": 80})
 					}
-					safetyWriteJSON(t, w, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
+					openstacktest.WriteJSON(t, w, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
 				default:
 					t.Fatalf("unexpected observation: %s", request.URL)
 				}
 			})
-			octaviaClient := safetyServiceClient(handler)
+			octaviaClient := openstacktest.ServiceClient(handler)
 			octaviaClient.Microversion = "2.29"
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: octaviaClient, Network: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: octaviaClient, Network: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 			spec := absentGatewaySpec(identity, cloud.GraphEnsure)
 			spec.Gateway.Spec.VIPSecurityGroupIDs = []string{"sg-a"}
 			result, err := provider.ReconcileGatewayGraph(context.Background(), spec)
@@ -134,22 +135,22 @@ func TestGatewayGraphRejectsVIPSecurityConflictBeforeMutation(t *testing.T) {
 			name = "incompatible listener allowed CIDRs"
 		}
 		t.Run(name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			base := gatewayWithoutChildrenHandler(t, identity, requests)
 			handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				if request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1" {
 					requests.record(request)
-					lb := gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+					lb := gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 					lb["vip_sg_ids"] = []string{"sg-a"}
-					safetyWriteJSON(t, w, map[string]any{"loadbalancer": lb})
+					openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": lb})
 					return
 				}
 				if allowedCIDRs && request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners" {
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+					openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 						"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true,
-						"tags": safetyGatewayTags(t, identity, roleListener), "allowed_cidrs": []string{"192.0.2.0/24"},
+						"tags": openstacktest.ChildTags(t, identity, roleListener), "allowed_cidrs": []string{"192.0.2.0/24"},
 					}}})
 					return
 				}
@@ -159,7 +160,7 @@ func TestGatewayGraphRejectsVIPSecurityConflictBeforeMutation(t *testing.T) {
 			if allowedCIDRs {
 				spec.Gateway.Spec.VIPSecurityGroupIDs = []string{"sg-a"}
 			}
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(context.Background(), spec)
 			if !errors.Is(err, cloud.ErrOwnershipConflict) || len(requests.mutationPaths()) != 0 {
 				t.Fatalf("security conflict error = %v, mutations = %v", err, requests.mutationPaths())
@@ -169,11 +170,11 @@ func TestGatewayGraphRejectsVIPSecurityConflictBeforeMutation(t *testing.T) {
 }
 
 func TestFrontendRuleRepairResumesExistingGraphWithoutMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	allowed := false
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
-	loadBalancer := gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+	loadBalancer := gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 	loadBalancer["vip_sg_ids"] = []string{"sg-a"}
 	octaviaHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet {
@@ -181,13 +182,13 @@ func TestFrontendRuleRepairResumesExistingGraphWithoutMutation(t *testing.T) {
 		}
 		switch request.URL.Path {
 		case "/":
-			safetyWriteJSON(t, w, map[string]any{"versions": []any{map[string]string{"id": "v2.29", "status": "CURRENT"}}})
+			openstacktest.WriteJSON(t, w, map[string]any{"versions": []any{map[string]string{"id": "v2.29", "status": "CURRENT"}}})
 		case "/lbaas/providers":
-			safetyWriteJSON(t, w, map[string]any{"providers": []any{map[string]string{"name": "amphora"}}})
+			openstacktest.WriteJSON(t, w, map[string]any{"providers": []any{map[string]string{"name": "amphora"}}})
 		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
 		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
 		default:
 			base.ServeHTTP(w, request)
 		}
@@ -199,23 +200,23 @@ func TestFrontendRuleRepairResumesExistingGraphWithoutMutation(t *testing.T) {
 		}
 		switch request.URL.Path {
 		case "/floatingips":
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{}})
 		case "/subnets/vip-subnet":
-			safetyWriteJSON(t, w, map[string]any{"subnet": map[string]any{"id": "vip-subnet", "network_id": "private-net", "project_id": "project-a", "cidr": "192.0.2.0/24", "ip_version": 4}})
+			openstacktest.WriteJSON(t, w, map[string]any{"subnet": map[string]any{"id": "vip-subnet", "network_id": "private-net", "project_id": "project-a", "cidr": "192.0.2.0/24", "ip_version": 4}})
 		case "/security-groups/sg-a":
 			groupReads++
 			rules := []any{}
 			if allowed {
 				rules = append(rules, map[string]any{"direction": "ingress", "ethertype": "IPv4", "protocol": "tcp", "port_range_min": 80, "port_range_max": 80})
 			}
-			safetyWriteJSON(t, w, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
+			openstacktest.WriteJSON(t, w, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
 		default:
 			t.Fatalf("unexpected security observation: %s", request.URL)
 		}
 	})
-	lbClient := safetyServiceClient(octaviaHandler)
+	lbClient := openstacktest.ServiceClient(octaviaHandler)
 	lbClient.Microversion = "2.29"
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: lbClient, Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: lbClient, Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 	spec := completeGraphSpec(identity)
 	spec.Gateway.Spec.VIPSecurityGroupIDs = []string{"sg-a"}
 	spec.Routes[0].Spec.GatewayRequirements.VIPSecurityGroupIDs = []string{"sg-a"}

@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/monitors"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/pools"
@@ -170,13 +171,13 @@ func TestBuildRouteEnsurePlanPreservesUnchangedListenerPolicy(t *testing.T) {
 func TestGatewayGraphRejectsPolicyWithoutVerifiedRedirectPool(t *testing.T) {
 	for _, disposition := range []cloud.GraphDisposition{cloud.GraphEnsure, cloud.GraphDelete} {
 		t.Run(string(disposition), func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			base := convergedRouteGraphHandler(t, requests, identity, true, true)
 			handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				if request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools" {
 					requests.record(request)
-					safetyWriteJSON(t, w, map[string]any{"pools": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{}})
 					return
 				}
 				base.ServeHTTP(w, request)
@@ -312,7 +313,7 @@ func TestBuildRouteEnsurePlanDisablesPolicyBeforeRecreatingDeletedRule(t *testin
 			parentID: "policy-1",
 			rule: desiredRule{
 				role:        roleRulePath,
-				key:         testChildKey(roleRulePath),
+				key:         openstacktest.ChildKey(roleRulePath),
 				ruleType:    l7policies.TypePath,
 				compareType: l7policies.CompareTypeEqual,
 				value:       "/api",
@@ -360,7 +361,7 @@ func TestBuildRouteDeletionPlanDisablesPolicyBeforeDeletingRules(t *testing.T) {
 func convergedRoutePlanFixture() (desiredRoute, observedRouteGraph) {
 	policy := desiredPolicy{
 		role:        rolePolicyExact,
-		key:         testChildKey(rolePolicyExact),
+		key:         openstacktest.ChildKey(rolePolicyExact),
 		match:       &cloud.RouteMatchSpec{Listener: cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}},
 		position:    1,
 		compareType: l7policies.CompareTypeEqual,
@@ -398,14 +399,14 @@ func convergedRoutePlanFixture() (desiredRoute, observedRouteGraph) {
 		},
 		policies: []observedRoutePolicy{{
 			role: rolePolicyExact,
-			key:  testChildKey(rolePolicyExact),
+			key:  openstacktest.ChildKey(rolePolicyExact),
 			policy: l7policies.L7Policy{
 				ID: "policy-1", Action: string(l7policies.ActionRedirectToPool), RedirectPoolID: "pool-1",
 				Position: 1, AdminStateUp: true,
 			},
 			rules: []observedRouteRule{{
 				role: roleRulePath,
-				key:  testChildKey(roleRulePath),
+				key:  openstacktest.ChildKey(roleRulePath),
 				rule: l7policies.Rule{
 					ID: "rule-path", RuleType: string(l7policies.TypePath),
 					CompareType: string(l7policies.CompareTypeEqual), Value: "/api", AdminStateUp: true,

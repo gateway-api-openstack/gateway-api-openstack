@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/octavia"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/listeners"
@@ -36,7 +37,7 @@ import (
 )
 
 func TestGatewayGraphAssignsGlobalPolicyPositions(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := multipleRouteSpec(identity)
 	spec.Routes[0].Spec.Rules[0].Matches[0].PathType, spec.Routes[0].Spec.Rules[0].Matches[0].PathValue = cloud.PathMatchPrefix, "/"
 	spec.Routes[1].Spec.Rules[0].Matches[0].PathType, spec.Routes[1].Spec.Rules[0].Matches[0].PathValue = cloud.PathMatchPrefix, "/api"
@@ -105,7 +106,7 @@ func TestGatewayGraphConvergesWithInterleavedPolicyPositions(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			spec := completeGraphSpec(identity)
 			spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 			test.configure(&spec)
@@ -154,7 +155,7 @@ func TestGatewayGraphConvergesWithInterleavedPolicyPositions(t *testing.T) {
 func TestGatewayGraphRejectsInvalidPriorityBeforeCloudReads(t *testing.T) {
 	for _, priority := range []int{-1, 7} {
 		t.Run(fmt.Sprint(priority), func(t *testing.T) {
-			spec := multipleRouteSpec(safetyTestIdentity(t))
+			spec := multipleRouteSpec(openstacktest.Identity(t))
 			spec.Routes[1].Spec.Rules[0].Matches[0].Priority = priority
 			reject := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 				t.Errorf("cloud read before priority validation: %s", request.URL)
@@ -222,7 +223,7 @@ func TestGatewayGraphDeletesBeforeReorderingSurvivors(t *testing.T) {
 }
 
 func TestReconcileMultipleRoutesConvergesWithoutFurtherMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	_, desired, actual := multipleRoutePlanFixture(t)
 	// Reverse the observed priorities to exercise global reorder and Octavia's
 	// automatic position adjustment of the other route's policy.
@@ -257,7 +258,7 @@ func TestReconcileMultipleRoutesConvergesWithoutFurtherMutation(t *testing.T) {
 }
 
 func TestReconcileMultipleRoutesValidatesEveryRouteBeforeMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	_, desired, actual := multipleRoutePlanFixture(t)
 	actual.routes["a-uid"][0].members[0].AdminStateUp = false
 	actual.routes["z-uid"][0].members[0].Tags = []string{"foreign"}
@@ -287,7 +288,7 @@ func multipleRouteSpec(identity Identity) cloud.GatewayGraphSpec {
 func multipleRoutePlanFixture(t *testing.T) (*Provider, desiredGatewayGraph, observedGatewayGraph) {
 	t.Helper()
 	provider := completeGraphProvider(t, http.NotFoundHandler(), &gatewayTransitionRequests{})
-	desired, err := provider.buildDesiredGatewayGraph(multipleRouteSpec(safetyTestIdentity(t)))
+	desired, err := provider.buildDesiredGatewayGraph(multipleRouteSpec(openstacktest.Identity(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,13 +302,13 @@ func multipleRoutePlanFixture(t *testing.T) (*Provider, desiredGatewayGraph, obs
 		route := rules[0]
 		_, observed := convergedRoutePlanFixture()
 		name := route.spec.Identity.RouteName
-		observed.pool.ID, observed.pool.Tags = "pool-"+name, safetyRouteTags(t, route.identity, rolePool)
-		observed.members[0].ID, observed.members[0].Tags = "member-"+name, safetyRouteTags(t, route.identity, roleMember)
-		observed.monitor.ID, observed.monitor.Tags = "monitor-"+name, safetyRouteTags(t, route.identity, roleMonitor)
+		observed.pool.ID, observed.pool.Tags = "pool-"+name, openstacktest.ChildTags(t, route.identity, rolePool)
+		observed.members[0].ID, observed.members[0].Tags = "member-"+name, openstacktest.ChildTags(t, route.identity, roleMember)
+		observed.monitor.ID, observed.monitor.Tags = "monitor-"+name, openstacktest.ChildTags(t, route.identity, roleMonitor)
 		policy := &observed.policies[0]
 		policy.policy.ID, policy.policy.ListenerID, policy.policy.RedirectPoolID = "policy-"+name, "listener-1", observed.pool.ID
-		policy.policy.Position, policy.policy.Tags = route.policies[0].position, safetyRouteTags(t, route.identity, rolePolicyExact)
-		policy.rules[0].rule.ID, policy.rules[0].rule.Tags = "rule-"+name, safetyRouteTags(t, route.identity, roleRulePath)
+		policy.policy.Position, policy.policy.Tags = route.policies[0].position, openstacktest.ChildTags(t, route.identity, rolePolicyExact)
+		policy.rules[0].rule.ID, policy.rules[0].rule.Tags = "rule-"+name, openstacktest.ChildTags(t, route.identity, roleRulePath)
 		actual.routes.rule(route.spec.Identity.RouteUID, 0)
 		*actual.routes[route.spec.Identity.RouteUID][0] = observed
 	}
@@ -330,18 +331,18 @@ func multipleRouteHandler(t *testing.T, requests *gatewayTransitionRequests, ide
 				route := rules[0]
 				items = append(items, route.pool)
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 			return
 		}
 		var policies []*l7policies.L7Policy
 		for i := range actual.routes {
 			route := actual.routes[i][0]
 			if request.Method == http.MethodGet && path == "/lbaas/pools/"+route.pool.ID+"/members" {
-				safetyWriteJSON(t, w, map[string]any{"members": route.members})
+				openstacktest.WriteJSON(t, w, map[string]any{"members": route.members})
 				return
 			}
 			if request.Method == http.MethodGet && path == "/lbaas/healthmonitors" && request.URL.Query().Get("pool_id") == route.pool.ID {
-				safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{route.monitor}})
+				openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{route.monitor}})
 				return
 			}
 			for j := range route.policies {
@@ -352,13 +353,13 @@ func multipleRouteHandler(t *testing.T, requests *gatewayTransitionRequests, ide
 					for _, rule := range policy.rules {
 						rules = append(rules, rule.rule)
 					}
-					safetyWriteJSON(t, w, map[string]any{"rules": rules})
+					openstacktest.WriteJSON(t, w, map[string]any{"rules": rules})
 					return
 				}
 			}
 		}
 		if request.Method == http.MethodGet && path == "/lbaas/l7policies" {
-			safetyWriteJSON(t, w, map[string]any{"l7policies": policies})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": policies})
 			return
 		}
 		if request.Method == http.MethodPut {
@@ -384,7 +385,7 @@ func multipleRouteHandler(t *testing.T, requests *gatewayTransitionRequests, ide
 						item.Position = int32(i + 1)
 					}
 				}
-				safetyWriteJSON(t, w, map[string]any{"l7policy": policy})
+				openstacktest.WriteJSON(t, w, map[string]any{"l7policy": policy})
 				return
 			}
 		}

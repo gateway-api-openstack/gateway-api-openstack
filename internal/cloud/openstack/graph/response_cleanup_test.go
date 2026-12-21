@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 )
 
@@ -100,7 +101,7 @@ func TestPoolFreePolicyConflictsBlockAllGraphMutations(t *testing.T) {
 			spec.Routes[1].Disposition = cloud.GraphDelete
 			spec.Routes[1].Spec.Rules = nil
 			before := server.mutations
-			provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: openstacktest.ServiceClient(server)}, ProviderConfig{})
 			_, err := provider.ReconcileGatewayGraph(t.Context(), spec)
 			if !errors.Is(err, cloud.ErrOwnershipConflict) || server.mutations != before {
 				t.Fatalf("Route cleanup crossed an ownership conflict: error=%v mutations=%d", err, server.mutations-before)
@@ -119,7 +120,7 @@ func TestPoolFreePolicyConflictsBlockAllGraphMutations(t *testing.T) {
 // exercises recovery of owned policies without enabling response provisioning.
 func poolFreeRouteGraphFixture(t *testing.T) (*keyedGraphServer, cloud.GatewayGraphSpec, string, string) {
 	t.Helper()
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := multipleRouteSpec(identity)
 	for i := range spec.Routes {
 		spec.Routes[i].Spec.Gateway = cloud.GatewayState{}

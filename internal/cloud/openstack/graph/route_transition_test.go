@@ -26,30 +26,16 @@ import (
 	"time"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestEnsureRoutePendingReturnsWithoutMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
 	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.record(request)
-		switch request.URL.Path {
-		case "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{}})
-		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
-				gatewayTransitionLoadBalancer(loadBalancerTags, "PENDING_UPDATE"),
-			}})
-		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "PENDING_UPDATE")})
-		default:
-			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})
+	loadBalancerHandler := loadBalancerStatusHandler(t, requests, loadBalancerTags, "PENDING_UPDATE")
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: 9 * time.Second})
 
@@ -89,12 +75,12 @@ func TestEnsureRouteRepairsAdministrativelyDisabledGatewayAfterGraphValidation(t
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			handler := convergedRouteGraphHandler(t, requests, identity, test.loadBalancerAdmin, test.listenerAdmin)
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(handler),
-				Network:      safetyServiceClient(emptyFloatingIPHandler(t, requests)),
+				LoadBalancer: openstacktest.ServiceClient(handler),
+				Network:      openstacktest.ServiceClient(emptyFloatingIPHandler(t, requests)),
 				ProjectID:    "project-a",
 			}, ProviderConfig{PollInterval: 7 * time.Second})
 
@@ -114,9 +100,9 @@ func TestEnsureRouteRepairsAdministrativelyDisabledGatewayAfterGraphValidation(t
 }
 
 func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerAdminState := false
 	listenerAdminState := false
@@ -127,15 +113,15 @@ func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
 			requests.record(request)
 			loadBalancer := gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")
 			loadBalancer["admin_state_up"] = loadBalancerAdminState
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
 			requests.record(request)
 			loadBalancer := gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")
 			loadBalancer["admin_state_up"] = loadBalancerAdminState
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
 				"admin_state_up": listenerAdminState, "tags": listenerTags,
 			}}})
@@ -145,7 +131,7 @@ func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
 				t.Fatal("listener was enabled more than once")
 			}
 			listenerAdminState = true
-			safetyWriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
 			requests.record(request)
 			if !listenerAdminState {
@@ -155,7 +141,7 @@ func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
 				t.Fatal("load balancer was enabled more than once")
 			}
 			loadBalancerAdminState = true
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1"}})
 		default:
 			graphHandler.ServeHTTP(w, request)
 		}
@@ -163,7 +149,7 @@ func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
 	networkHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		if request.Method == http.MethodGet && request.URL.Path == "/floatingips" {
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{map[string]any{
 				"id": "floating-ip-1", "project_id": "project-a", "port_id": "vip-port", "fixed_ip_address": "192.0.2.10",
 				"floating_network_id": "external-network", "floating_ip_address": "198.51.100.10",
 				"description": identity.GatewayDescription(roleFloatingIP),
@@ -174,8 +160,8 @@ func TestEnsureRouteRestoresTrafficInSeparateTransitions(t *testing.T) {
 		http.Error(w, "unexpected request", http.StatusNotFound)
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{PollInterval: time.Second})
 	spec := routeTransitionSpec(identity)
@@ -246,20 +232,20 @@ func TestEnsureRouteDoesNotRestoreTrafficWithInvalidFloatingIPs(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			networkHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				requests.record(request)
 				if request.Method == http.MethodGet && request.URL.Path == "/floatingips" {
-					safetyWriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs(identity)})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs(identity)})
 					return
 				}
 				t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 				http.Error(w, "unexpected request", http.StatusNotFound)
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, false, true)),
-				Network:      safetyServiceClient(networkHandler),
+				LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, false, true)),
+				Network:      openstacktest.ServiceClient(networkHandler),
 				ProjectID:    "project-a",
 			}, ProviderConfig{})
 			spec := routeTransitionSpec(identity)
@@ -277,15 +263,15 @@ func TestEnsureRouteDoesNotRestoreTrafficWithInvalidFloatingIPs(t *testing.T) {
 }
 
 func TestEnsureRouteCreatesOnlyPoolInFirstTransition(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
@@ -293,18 +279,18 @@ func TestEnsureRouteCreatesOnlyPoolInFirstTransition(t *testing.T) {
 			if len(requests.mutationPaths()) != 0 {
 				status = "PENDING_CREATE"
 			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, status)})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, status)})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools":
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"pool": map[string]any{"id": "pool-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"pool": map[string]any{"id": "pool-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -312,8 +298,8 @@ func TestEnsureRouteCreatesOnlyPoolInFirstTransition(t *testing.T) {
 	})
 	networkHandler := emptyFloatingIPHandler(t, requests)
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: time.Hour})
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
@@ -333,17 +319,17 @@ func TestEnsureRouteCreatesOnlyPoolInFirstTransition(t *testing.T) {
 }
 
 func TestEnsureRouteChoosesStaleMemberDeterministically(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
 	requests := &gatewayTransitionRequests{}
 	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
@@ -351,24 +337,24 @@ func TestEnsureRouteChoosesStaleMemberDeterministically(t *testing.T) {
 			if len(requests.mutationPaths()) != 0 {
 				status = "PENDING_UPDATE"
 			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, status)})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, status)})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 				"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": poolTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
-			safetyWriteJSON(t, w, map[string]any{"members": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{
 				map[string]any{"id": "member-z", "address": "10.0.0.20", "protocol_port": 30080, "subnet_id": "member-subnet", "tags": memberTags},
 				map[string]any{"id": "member-a", "address": "10.0.0.10", "protocol_port": 30080, "subnet_id": "member-subnet", "tags": memberTags},
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 		case request.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -378,8 +364,8 @@ func TestEnsureRouteChoosesStaleMemberDeterministically(t *testing.T) {
 	})
 	networkHandler := emptyFloatingIPHandler(t, requests)
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: time.Hour})
 	spec := routeTransitionSpec(identity)
@@ -401,54 +387,54 @@ func TestEnsureRouteChoosesStaleMemberDeterministically(t *testing.T) {
 }
 
 func TestEnsureRouteRepairsDisabledMemberBeforeReportingReady(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	ruleTags := safetyRouteTags(t, identity, roleRulePath)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	ruleTags := openstacktest.ChildTags(t, identity, roleRulePath)
 	requests := &gatewayTransitionRequests{}
 	memberEnabled := false
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 				"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN",
 				"admin_state_up": true, "tags": poolTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
-			safetyWriteJSON(t, w, map[string]any{"members": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{map[string]any{
 				"id": "member-1", "address": "10.0.0.10", "protocol_port": 30080,
 				"subnet_id": "member-subnet", "admin_state_up": memberEnabled, "tags": memberTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{map[string]any{
 				"id": "monitor-1", "type": "HTTP", "delay": 10, "timeout": 5,
 				"max_retries": 3, "max_retries_down": 3, "url_path": "/healthz",
 				"http_method": "GET", "expected_codes": "200-399", "admin_state_up": true,
 				"tags": monitorTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{
 				"id": "policy-1", "listener_id": "listener-1", "action": "REDIRECT_TO_POOL",
 				"redirect_pool_id": "pool-1", "position": 1, "admin_state_up": true,
 				"tags": policyTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
-			safetyWriteJSON(t, w, map[string]any{"rules": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": []any{map[string]any{
 				"id": "rule-path", "type": "PATH", "compare_type": "EQUAL_TO",
 				"value": "/api", "admin_state_up": true, "tags": ruleTags,
 			}}})
@@ -465,14 +451,14 @@ func TestEnsureRouteRepairsDisabledMemberBeforeReportingReady(t *testing.T) {
 				t.Errorf("member update body = %#v, want admin_state_up true", body)
 			}
 			memberEnabled = true
-			safetyWriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{PollInterval: time.Second})
 	spec := routeTransitionSpec(identity)
@@ -499,9 +485,9 @@ func TestEnsureRouteRepairsDisabledMemberBeforeReportingReady(t *testing.T) {
 }
 
 func TestEnsureRouteOperationTimeoutStopsObservation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
-	loadBalancerClient := safetyServiceClient(http.NotFoundHandler())
+	loadBalancerClient := openstacktest.ServiceClient(http.NotFoundHandler())
 	loadBalancerClient.HTTPClient.Transport = safetyRoundTripper(func(request *http.Request) (*http.Response, error) {
 		requests.record(request)
 		<-request.Context().Done()
@@ -525,15 +511,15 @@ func TestEnsureRouteOperationTimeoutStopsObservation(t *testing.T) {
 }
 
 func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	pathRuleTags := safetyRouteTags(t, identity, roleRulePath)
-	hostRuleTags := safetyRouteTags(t, identity, roleRuleHost)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	pathRuleTags := openstacktest.ChildTags(t, identity, roleRulePath)
+	hostRuleTags := openstacktest.ChildTags(t, identity, roleRuleHost)
 	requests := &gatewayTransitionRequests{}
 
 	poolCreated := false
@@ -547,13 +533,13 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
@@ -564,7 +550,7 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 					"admin_state_up": true, "tags": poolTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
 			items := []any{}
 			if memberCreated {
@@ -573,7 +559,7 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 					"subnet_id": "member-subnet", "admin_state_up": true, "tags": memberTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"members": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
 			items := []any{}
 			if monitorCreated {
@@ -584,7 +570,7 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 					"tags": monitorTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
 			items := []any{}
 			if policyCreated {
@@ -594,7 +580,7 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 					"tags": policyTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"l7policies": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
 			items := []any{}
 			if pathRuleCreated {
@@ -609,23 +595,23 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 					"value": `^api\.example\.com(:[0-9]+)?$`, "admin_state_up": true, "tags": hostRuleTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"rules": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": items})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools":
 			poolCreated = true
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"pool": map[string]any{"id": "pool-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"pool": map[string]any{"id": "pool-1"}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools/pool-1/members":
 			memberCreated = true
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/healthmonitors":
 			monitorCreated = true
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"healthmonitor": map[string]any{"id": "monitor-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitor": map[string]any{"id": "monitor-1"}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/l7policies":
 			policyCreated = true
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
 			if pathRuleCreated {
 				hostRuleCreated = true
@@ -633,17 +619,17 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 				pathRuleCreated = true
 			}
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"rule": map[string]any{"id": "rule-created"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"rule": map[string]any{"id": "rule-created"}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/l7policies/policy-1":
 			policyEnabled = true
-			safetyWriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{PollInterval: time.Second})
 
@@ -681,11 +667,11 @@ func TestEnsureRouteConvergesWithOneMutationPerCall(t *testing.T) {
 }
 
 func TestEnsureRouteValidatesEveryDescendantBeforeMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
 	requests := &gatewayTransitionRequests{}
 	disabledLoadBalancer := gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")
 	disabledLoadBalancer["admin_state_up"] = false
@@ -693,20 +679,20 @@ func TestEnsureRouteValidatesEveryDescendantBeforeMutation(t *testing.T) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{disabledLoadBalancer}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{disabledLoadBalancer}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": disabledLoadBalancer})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": disabledLoadBalancer})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 				"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN",
 				"admin_state_up": true, "tags": poolTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
-			safetyWriteJSON(t, w, map[string]any{"members": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{
 				map[string]any{
 					"id": "owned-member", "address": "10.0.0.10", "protocol_port": 30080,
 					"subnet_id": "member-subnet", "tags": memberTags,
@@ -717,14 +703,14 @@ func TestEnsureRouteValidatesEveryDescendantBeforeMutation(t *testing.T) {
 				},
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 	spec := routeTransitionSpec(identity)
@@ -740,7 +726,7 @@ func TestEnsureRouteValidatesEveryDescendantBeforeMutation(t *testing.T) {
 }
 
 func TestEnsureRouteDoesNotRepairParentForStaleRouteUID(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	staleValue := identity.Value()
 	staleValue.RouteUID = "previous-route-uid"
 	staleIdentity, err := NewIdentity(staleValue)
@@ -752,16 +738,16 @@ func TestEnsureRouteDoesNotRepairParentForStaleRouteUID(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools" {
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 				"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN",
-				"admin_state_up": true, "tags": safetyRouteTags(t, staleIdentity, rolePool),
+				"admin_state_up": true, "tags": openstacktest.ChildTags(t, staleIdentity, rolePool),
 			}}})
 			return
 		}
 		baseHandler.ServeHTTP(w, request)
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 
@@ -775,23 +761,23 @@ func TestEnsureRouteDoesNotRepairParentForStaleRouteUID(t *testing.T) {
 }
 
 func TestEnsureRouteRediscoversPoolAfterLostCreateResponse(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
 	requests := &gatewayTransitionRequests{}
 	poolCreated := false
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
@@ -802,25 +788,25 @@ func TestEnsureRouteRediscoversPoolAfterLostCreateResponse(t *testing.T) {
 					"admin_state_up": true, "tags": poolTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
-			safetyWriteJSON(t, w, map[string]any{"members": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools":
 			poolCreated = true
 			http.Error(w, "connection closed after create", http.StatusInternalServerError)
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools/pool-1/members":
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
 	})
-	clients := ServiceClients{LoadBalancer: safetyServiceClient(handler), ProjectID: "project-a"}
+	clients := ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), ProjectID: "project-a"}
 	spec := routeTransitionSpec(identity)
 
 	firstProvider := newTestProvider(t, clients, ProviderConfig{})
@@ -844,51 +830,16 @@ func TestEnsureRouteRediscoversPoolAfterLostCreateResponse(t *testing.T) {
 	}
 }
 
-func TestDeleteRoutePendingReturnsWithoutMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	requests := &gatewayTransitionRequests{}
-	loadBalancerHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.record(request)
-		switch request.URL.Path {
-		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
-				gatewayTransitionLoadBalancer(loadBalancerTags, "PENDING_DELETE"),
-			}})
-		case "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "PENDING_DELETE")})
-		default:
-			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})
-	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		ProjectID:    "project-a",
-	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: 13 * time.Second})
-
-	outcome, err := provider.DeleteRoute(context.Background(), identity.Value())
-	if err != nil {
-		t.Fatalf("DeleteRoute() error = %v", err)
-	}
-	if outcome.State != cloud.OutcomeProgressing || outcome.RequeueAfter != 13*time.Second {
-		t.Fatalf("DeleteRoute() outcome = %#v, want Progressing after 13s", outcome)
-	}
-	if got := requests.mutationPaths(); len(got) != 0 {
-		t.Fatalf("mutating requests while load balancer is pending = %v, want none", got)
-	}
-}
-
 func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	pathRuleTags := safetyRouteTags(t, identity, roleRulePath)
-	hostRuleTags := safetyRouteTags(t, identity, roleRuleHost)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	pathRuleTags := openstacktest.ChildTags(t, identity, roleRulePath)
+	hostRuleTags := openstacktest.ChildTags(t, identity, roleRuleHost)
 	requests := &gatewayTransitionRequests{}
 	poolExists := true
 	memberExists := true
@@ -901,13 +852,13 @@ func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{
 				gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE"),
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "admin_state_up": true, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
@@ -917,7 +868,7 @@ func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
 					"id": "policy-1", "position": 1, "admin_state_up": policyEnabled, "tags": policyTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"l7policies": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
 			items := []any{}
 			if pathRuleExists {
@@ -926,19 +877,19 @@ func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
 			if hostRuleExists {
 				items = append(items, map[string]any{"id": "rule-a", "tags": hostRuleTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"rules": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
 			items := []any{}
 			if poolExists {
 				items = append(items, map[string]any{"id": "pool-1", "tags": poolTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
 			items := []any{}
 			if monitorExists {
 				items = append(items, map[string]any{"id": "monitor-1", "tags": monitorTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
 			items := []any{}
 			if memberExists {
@@ -946,10 +897,10 @@ func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
 					"id": "member-1", "address": "10.0.0.10", "protocol_port": 30080, "tags": memberTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"members": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": items})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/l7policies/policy-1":
 			policyEnabled = false
-			safetyWriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
 		case request.Method == http.MethodDelete && request.URL.Path == "/lbaas/l7policies/policy-1/rules/rule-a":
 			hostRuleExists = false
 			w.WriteHeader(http.StatusNoContent)
@@ -974,7 +925,7 @@ func TestDeleteRouteConvergesInDeterministicOrder(t *testing.T) {
 		}
 	})
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{OperationTimeout: time.Hour, PollInterval: time.Hour})
 	ready := false
@@ -1038,14 +989,14 @@ func convergedRouteGraphHandler(
 	listenerAdminState bool,
 ) http.Handler {
 	t.Helper()
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	pathRuleTags := safetyRouteTags(t, identity, roleRulePath)
-	hostRuleTags := safetyRouteTags(t, identity, roleRuleHost)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	pathRuleTags := openstacktest.ChildTags(t, identity, roleRulePath)
+	hostRuleTags := openstacktest.ChildTags(t, identity, roleRuleHost)
 	loadBalancer := gatewayTransitionLoadBalancer(loadBalancerTags, "ACTIVE")
 	loadBalancer["admin_state_up"] = loadBalancerAdminState
 
@@ -1053,39 +1004,39 @@ func convergedRouteGraphHandler(
 		requests.record(request)
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{loadBalancer}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": loadBalancer})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{map[string]any{
 				"id": "listener-1", "protocol": "HTTP", "protocol_port": 80,
 				"admin_state_up": listenerAdminState, "tags": listenerTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{map[string]any{
 				"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN",
 				"admin_state_up": true, "tags": poolTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
-			safetyWriteJSON(t, w, map[string]any{"members": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{map[string]any{
 				"id": "member-1", "address": "10.0.0.10", "protocol_port": 30080,
 				"subnet_id": "member-subnet", "admin_state_up": true, "tags": memberTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{map[string]any{
 				"id": "monitor-1", "type": "HTTP", "delay": 10, "timeout": 5,
 				"max_retries": 3, "max_retries_down": 3, "url_path": "/healthz",
 				"http_method": "GET", "expected_codes": "200-399", "admin_state_up": true,
 				"tags": monitorTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{
 				"id": "policy-1", "listener_id": "listener-1", "action": "REDIRECT_TO_POOL",
 				"redirect_pool_id": "pool-1", "position": 1, "admin_state_up": true,
 				"tags": policyTags,
 			}}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
-			safetyWriteJSON(t, w, map[string]any{"rules": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": []any{
 				map[string]any{
 					"id": "rule-path", "type": "PATH", "compare_type": "EQUAL_TO",
 					"value": "/api", "admin_state_up": true, "tags": pathRuleTags,
@@ -1096,31 +1047,11 @@ func convergedRouteGraphHandler(
 				},
 			}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/listeners/listener-1":
-			var body struct {
-				Listener struct {
-					AdminStateUp *bool `json:"admin_state_up"`
-				} `json:"listener"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Fatalf("decode listener update: %v", err)
-			}
-			if body.Listener.AdminStateUp == nil || !*body.Listener.AdminStateUp {
-				t.Fatalf("listener update = %#v, want admin_state_up true", body.Listener)
-			}
-			safetyWriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
+			requireAdminStateUp(t, request, "listener")
+			openstacktest.WriteJSON(t, w, map[string]any{"listener": map[string]any{"id": "listener-1"}})
 		case request.Method == http.MethodPut && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
-			var body struct {
-				LoadBalancer struct {
-					AdminStateUp *bool `json:"admin_state_up"`
-				} `json:"loadbalancer"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Fatalf("decode load balancer update: %v", err)
-			}
-			if body.LoadBalancer.AdminStateUp == nil || !*body.LoadBalancer.AdminStateUp {
-				t.Fatalf("load balancer update = %#v, want admin_state_up true", body.LoadBalancer)
-			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1"}})
+			requireAdminStateUp(t, request, "loadbalancer")
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{"id": "load-balancer-1"}})
 		default:
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 			http.Error(w, "unexpected request", http.StatusNotFound)
