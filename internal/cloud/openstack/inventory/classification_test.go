@@ -24,6 +24,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/audit"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	openstackidentity "github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/identity"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 const testIdentityPrefix = "gateway-api-openstack."
@@ -156,10 +157,7 @@ func TestClassifyAuditCandidatesValidatesGraphAndCardinality(t *testing.T) {
 	scopeTags := auditTestScopeTags(identity)
 
 	t.Run("reported parent differs from observed parent", func(t *testing.T) {
-		listenerTags, err := wrapped.ChildTags(roleListener, testChildKey(roleListener))
-		if err != nil {
-			t.Fatalf("GatewayTags() error = %v", err)
-		}
+		listenerTags := openstacktest.ChildTags(t, wrapped, roleListener)
 		candidate := auditCandidate{
 			service: auditServiceOctavia, resourceType: auditTypeListener,
 			id: "listener-1", projectID: identity.OpenStackProjectID, tags: listenerTags,
@@ -173,10 +171,7 @@ func TestClassifyAuditCandidatesValidatesGraphAndCardinality(t *testing.T) {
 	})
 
 	t.Run("matched child without parent", func(t *testing.T) {
-		listenerTags, err := wrapped.ChildTags(roleListener, testChildKey(roleListener))
-		if err != nil {
-			t.Fatalf("GatewayTags() error = %v", err)
-		}
+		listenerTags := openstacktest.ChildTags(t, wrapped, roleListener)
 		candidate := auditCandidate{
 			service: auditServiceOctavia, resourceType: auditTypeListener,
 			id: "listener-1", projectID: identity.OpenStackProjectID, tags: listenerTags,
@@ -188,10 +183,7 @@ func TestClassifyAuditCandidatesValidatesGraphAndCardinality(t *testing.T) {
 	})
 
 	t.Run("parent scoped observation is missing", func(t *testing.T) {
-		listenerTags, err := wrapped.ChildTags(roleListener, testChildKey(roleListener))
-		if err != nil {
-			t.Fatalf("GatewayTags() error = %v", err)
-		}
+		listenerTags := openstacktest.ChildTags(t, wrapped, roleListener)
 		loadBalancer := auditTestLoadBalancerCandidate(t, identity, "load-balancer-1")
 		listener := auditCandidate{
 			service: auditServiceOctavia, resourceType: auditTypeListener,
@@ -209,10 +201,7 @@ func TestClassifyAuditCandidatesValidatesGraphAndCardinality(t *testing.T) {
 	})
 
 	t.Run("parent identity differs", func(t *testing.T) {
-		listenerTags, err := wrapped.ChildTags(roleListener, testChildKey(roleListener))
-		if err != nil {
-			t.Fatalf("GatewayTags() error = %v", err)
-		}
+		listenerTags := openstacktest.ChildTags(t, wrapped, roleListener)
 		otherGateway := identity
 		otherGateway.GatewayName = "other-gateway"
 		otherGateway.GatewayUID = "other-gateway-uid"

@@ -38,6 +38,8 @@ make verify
 make test-race
 ```
 
+`make verify` runs the E2E helper tests and conformance runner unit tests without a cluster.
+
 Controller tests that need API server behavior use envtest:
 
 ```sh
@@ -83,6 +85,10 @@ Its inventory and diagnostics packages expose read-only observations.
 See the [architecture](docs/design/architecture.md) for how these boundaries protect ownership and recovery.
 
 Keep unit tests and benchmarks beside the code they exercise.
+Check the package's existing helpers before adding a fixture or fake.
+Prefer a package-local helper and share it across packages only when callers rely on the same behavior, including failures and recorded calls.
+Give each test its own mutable state and keep scenario-specific assertions in the test so readers can see the expected outcome.
+
 Use the [Cluster API reconciler](https://github.com/kubernetes-sigs/cluster-api/blob/main/core/reconcilers/cluster/cluster_controller.go) as a reference for scopes and deferred patching, and [Cluster API Provider OpenStack](https://github.com/kubernetes-sigs/cluster-api-provider-openstack/tree/78ef68d5853a85e48e6f6bf69a353b3a1d073526/pkg/cloud/services) for service boundaries.
 
 ### Measure reconciliation changes

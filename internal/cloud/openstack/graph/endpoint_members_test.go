@@ -28,18 +28,19 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/pools"
 )
 
 func TestEndpointMemberLifecyclePreservesRouteGraph(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.MemberMode = cloud.MemberModeEndpoint
 	first := cloud.Member{Address: "10.244.0.10", Port: 8080}
 	second := cloud.Member{Address: "10.244.1.20", Port: 8081}
-	tags := safetyRouteTags(t, identity, roleMember)
+	tags := openstacktest.ChildTags(t, identity, roleMember)
 	members := []pools.Member{
 		{ID: "member-a", Address: first.Address, ProtocolPort: first.Port, SubnetID: "member-subnet", Weight: 1, AdminStateUp: true, Tags: tags},
 		{ID: "member-b", Address: second.Address, ProtocolPort: second.Port, SubnetID: "member-subnet", Weight: 1, AdminStateUp: true, Tags: tags},
@@ -56,7 +57,7 @@ func TestEndpointMemberLifecyclePreservesRouteGraph(t *testing.T) {
 			if request.URL.Query().Get("project_id") != "project-a" {
 				t.Errorf("member discovery is not project scoped: %s", request.URL)
 			}
-			safetyWriteJSON(t, w, map[string]any{"members": members})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": members})
 			return
 		}
 		id := strings.TrimPrefix(request.URL.Path, path+"/")
@@ -82,7 +83,7 @@ func TestEndpointMemberLifecyclePreservesRouteGraph(t *testing.T) {
 			body.Member.ID = fmt.Sprintf("member-new-%d", created)
 			members = append(members, body.Member)
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"member": body.Member})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": body.Member})
 		case http.MethodPut:
 			if index < 0 {
 				t.Fatalf("updated unknown member %s", id)
@@ -101,7 +102,7 @@ func TestEndpointMemberLifecyclePreservesRouteGraph(t *testing.T) {
 			}
 			members[index].Weight = *body.Member.Weight
 			members[index].AdminStateUp = *body.Member.AdminStateUp
-			safetyWriteJSON(t, w, map[string]any{"member": members[index]})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": members[index]})
 		default:
 			t.Fatalf("unexpected member request: %s", request.Method)
 		}
@@ -158,7 +159,7 @@ func TestEndpointMemberLifecyclePreservesRouteGraph(t *testing.T) {
 }
 
 func TestEndpointMemberValidationPrecedesCloudAccess(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	for _, test := range []struct {
 		name   string
 		change func(*cloud.RouteSpec)
@@ -188,7 +189,7 @@ func TestEndpointMemberValidationPrecedesCloudAccess(t *testing.T) {
 			reject := http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 				t.Errorf("cloud request for invalid endpoint input: %s %s", request.Method, request.URL)
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(reject), Network: safetyServiceClient(reject), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(reject), Network: openstacktest.ServiceClient(reject), ProjectID: "project-a"}, ProviderConfig{})
 			if _, err := provider.ReconcileGatewayGraph(context.Background(), spec); !errors.Is(err, cloud.ErrTerminalValidation) {
 				t.Fatalf("error = %v, want terminal validation", err)
 			}

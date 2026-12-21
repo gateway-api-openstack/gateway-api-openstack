@@ -27,6 +27,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestGatewayRevalidatesFinalizerAfterWaitingForGraph(t *testing.T) {
@@ -45,7 +46,7 @@ func TestGatewayRevalidatesFinalizerAfterWaitingForGraph(t *testing.T) {
 			UID:         "gateway-1",
 			Generation:  1,
 			Finalizers:  []string{config.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(config),
+			Annotations: controllertest.GatewayBindingAnnotations(config),
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: gatewayv1.ObjectName(class.Name),

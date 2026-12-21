@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 // Focused component regressions use the same complete graph entry point as the
@@ -29,13 +30,13 @@ import (
 func newTestProvider(t *testing.T, clients ServiceClients, config ProviderConfig) *Provider {
 	t.Helper()
 	if clients.Network == nil {
-		clients.Network = safetyServiceClient(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		clients.Network = openstacktest.ServiceClient(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			if request.Method != http.MethodGet || request.URL.Path != "/floatingips" {
 				t.Errorf("unexpected network request: %s %s", request.Method, request.URL)
 				http.Error(w, "unexpected request", http.StatusNotFound)
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{}})
 		}))
 	}
 	return NewProvider(clients, config)
@@ -46,7 +47,7 @@ func emptyFloatingIPHandler(t *testing.T, requests *gatewayTransitionRequests) h
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.record(request)
 		if request.Method == http.MethodGet && request.URL.Path == "/floatingips" {
-			safetyWriteJSON(t, w, map[string]any{"floatingips": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": []any{}})
 			return
 		}
 		t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())

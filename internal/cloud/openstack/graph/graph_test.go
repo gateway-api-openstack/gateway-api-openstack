@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/octavia"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/listeners"
 )
@@ -46,12 +47,12 @@ func completeGraphSpec(identity Identity) cloud.GatewayGraphSpec {
 func completeGraphProvider(t *testing.T, handler http.Handler, requests *gatewayTransitionRequests) *Provider {
 	t.Helper()
 	return newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(handler), Network: safetyServiceClient(emptyFloatingIPHandler(t, requests)), ProjectID: "project-a",
+		LoadBalancer: openstacktest.ServiceClient(handler), Network: openstacktest.ServiceClient(emptyFloatingIPHandler(t, requests)), ProjectID: "project-a",
 	}, ProviderConfig{})
 }
 
 func TestReconcileGatewayGraphValidatesAllDesiredComponentsBeforeCloudReads(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	tests := []struct {
 		name   string
 		change func(*cloud.GatewayGraphSpec)
@@ -80,7 +81,7 @@ func TestReconcileGatewayGraphValidatesAllDesiredComponentsBeforeCloudReads(t *t
 				t.Errorf("cloud request before complete desired validation: %s", request.URL)
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(rejectRequest), Network: safetyServiceClient(rejectRequest), ProjectID: "project-a",
+				LoadBalancer: openstacktest.ServiceClient(rejectRequest), Network: openstacktest.ServiceClient(rejectRequest), ProjectID: "project-a",
 			}, ProviderConfig{})
 			if _, err := provider.ReconcileGatewayGraph(context.Background(), spec); !errors.Is(err, test.want) {
 				t.Fatalf("validation error = %v, want %v", err, test.want)
@@ -90,7 +91,7 @@ func TestReconcileGatewayGraphValidatesAllDesiredComponentsBeforeCloudReads(t *t
 }
 
 func TestReconcileGatewayGraphConvergedPassesMakeNoMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	handler := convergedRouteGraphHandler(t, requests, identity, true, true)
 	for range 2 {
@@ -114,7 +115,7 @@ func TestReconcileGatewayGraphConvergedPassesMakeNoMutation(t *testing.T) {
 }
 
 func TestReconcileGatewayGraphRejectsUnaccountedChildrenBeforeGatewayRepair(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	spec := completeGraphSpec(identity)
 	spec.Routes = nil
@@ -129,13 +130,13 @@ func TestReconcileGatewayGraphRejectsUnaccountedChildrenBeforeGatewayRepair(t *t
 }
 
 func TestReconcileGatewayGraphAttributesRouteFailureWithoutRejectingProgrammedGateway(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/lbaas/pools/pool-1/members" {
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"members": []any{map[string]any{"id": "foreign-member", "tags": []string{"foreign"}}}})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{map[string]any{"id": "foreign-member", "tags": []string{"foreign"}}}})
 			return
 		}
 		base.ServeHTTP(w, request)
@@ -154,7 +155,7 @@ func TestReconcileGatewayGraphAttributesRouteFailureWithoutRejectingProgrammedGa
 }
 
 func TestReconcileGatewayGraphPreserveCannotRestoreTraffic(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Disposition = cloud.GraphPreserve
@@ -171,7 +172,7 @@ func TestReconcileGatewayGraphPreserveCannotRestoreTraffic(t *testing.T) {
 }
 
 func TestReconcileGatewayGraphMissingGatewayCleanupIsReadOnly(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	spec := completeGraphSpec(identity)
 	spec.Gateway.Disposition, spec.Routes[0].Disposition = cloud.GraphPreserve, cloud.GraphDelete
@@ -180,7 +181,7 @@ func TestReconcileGatewayGraphMissingGatewayCleanupIsReadOnly(t *testing.T) {
 		if request.Method != http.MethodGet || request.URL.Path != "/lbaas/loadbalancers" {
 			t.Fatalf("unexpected request: %s %s", request.Method, request.URL)
 		}
-		safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
+		openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{}})
 	})
 	result, err := completeGraphProvider(t, handler, requests).ReconcileGatewayGraph(context.Background(), spec)
 	if err != nil {
@@ -197,7 +198,7 @@ func TestReconcileGatewayGraphMissingGatewayCleanupIsReadOnly(t *testing.T) {
 func TestReconcileGatewayGraphPreservesFloatingIPQuotaClassification(t *testing.T) {
 	for _, mutation := range []string{http.MethodPost, http.MethodDelete} {
 		t.Run(mutation, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			spec := completeGraphSpec(identity)
 			if mutation == http.MethodPost {
@@ -214,18 +215,18 @@ func TestReconcileGatewayGraphPreservesFloatingIPQuotaClassification(t *testing.
 							"floating_network_id": "external-network", "description": identity.GatewayDescription(roleFloatingIP),
 						})
 					}
-					safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 					return
 				}
 				if request.Method != mutation {
 					t.Fatalf("unexpected network request: %s %s", request.Method, request.URL)
 				}
 				w.WriteHeader(http.StatusConflict)
-				safetyWriteJSON(t, w, map[string]any{"NeutronError": map[string]any{"type": "OverQuota", "message": "Quota exceeded for floatingip"}})
+				openstacktest.WriteJSON(t, w, map[string]any{"NeutronError": map[string]any{"type": "OverQuota", "message": "Quota exceeded for floatingip"}})
 			})
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)),
-				Network:      safetyServiceClient(network), ProjectID: "project-a",
+				LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)),
+				Network:      openstacktest.ServiceClient(network), ProjectID: "project-a",
 			}, ProviderConfig{})
 			if _, err := provider.ReconcileGatewayGraph(context.Background(), spec); !errors.Is(err, cloud.ErrQuotaExceeded) {
 				t.Fatalf("error = %v, want quota exceeded", err)
@@ -238,14 +239,14 @@ func TestReconcileGatewayGraphPreservesFloatingIPQuotaClassification(t *testing.
 }
 
 func TestReconcileGatewayGraphReplacesAllMembersAcrossFreshObservations(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.Rules[0].Members = []cloud.Member{{Address: "10.0.0.20", Port: 30081}, {Address: "10.0.0.30", Port: 30081}}
 	members := []map[string]any{
-		{"id": "member-old-a", "address": "10.0.0.10", "protocol_port": 30080, "subnet_id": "member-subnet", "admin_state_up": true, "tags": safetyRouteTags(t, identity, roleMember)},
-		{"id": "member-old-b", "address": "10.0.0.11", "protocol_port": 30080, "subnet_id": "member-subnet", "admin_state_up": true, "tags": safetyRouteTags(t, identity, roleMember)},
+		{"id": "member-old-a", "address": "10.0.0.10", "protocol_port": 30080, "subnet_id": "member-subnet", "admin_state_up": true, "tags": openstacktest.ChildTags(t, identity, roleMember)},
+		{"id": "member-old-b", "address": "10.0.0.11", "protocol_port": 30080, "subnet_id": "member-subnet", "admin_state_up": true, "tags": openstacktest.ChildTags(t, identity, roleMember)},
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		path := "/lbaas/pools/pool-1/members"
@@ -256,7 +257,7 @@ func TestReconcileGatewayGraphReplacesAllMembersAcrossFreshObservations(t *testi
 		requests.record(request)
 		switch request.Method {
 		case http.MethodGet:
-			safetyWriteJSON(t, w, map[string]any{"members": members})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": members})
 		case http.MethodDelete:
 			id := strings.TrimPrefix(request.URL.Path, path+"/")
 			for index, member := range members {
@@ -276,7 +277,7 @@ func TestReconcileGatewayGraphReplacesAllMembersAcrossFreshObservations(t *testi
 			body.Member["id"] = fmt.Sprintf("member-new-%d", len(members))
 			members = append(members, body.Member)
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"member": body.Member})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": body.Member})
 		default:
 			t.Fatalf("unexpected member mutation: %s", request.Method)
 		}
@@ -332,13 +333,13 @@ func TestGatewayGraphPlanDetachesBeforeEnsuringAndRestoresParentsLast(t *testing
 }
 
 func TestReconcileGatewayGraphPendingRouteKeepsGatewayProgrammed(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/lbaas/loadbalancers/load-balancer-1" {
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "PENDING_UPDATE")})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "PENDING_UPDATE")})
 			return
 		}
 		base.ServeHTTP(w, request)
@@ -359,7 +360,7 @@ func TestReconcileGatewayGraphPendingRouteKeepsGatewayProgrammed(t *testing.T) {
 }
 
 func TestReconcileGatewayGraphObservesAttachedAndDetachingFragmentsTogether(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	oldIdentityValue := identity.Value()
 	oldIdentityValue.RouteName, oldIdentityValue.RouteUID = "old-route", "old-route-uid"
 	oldIdentity, err := NewIdentity(oldIdentityValue)
@@ -372,16 +373,16 @@ func TestReconcileGatewayGraphObservesAttachedAndDetachingFragmentsTogether(t *t
 		switch {
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{
-				map[string]any{"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": safetyRouteTags(t, identity, rolePool)},
-				map[string]any{"id": "old-pool", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": safetyRouteTags(t, oldIdentity, rolePool)},
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{
+				map[string]any{"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": openstacktest.ChildTags(t, identity, rolePool)},
+				map[string]any{"id": "old-pool", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": openstacktest.ChildTags(t, oldIdentity, rolePool)},
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/old-pool/members":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"members": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors" && request.URL.Query().Get("pool_id") == "old-pool":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 		case request.Method == http.MethodDelete && request.URL.Path == "/lbaas/pools/old-pool":
 			requests.record(request)
 			if requests.count(http.MethodGet, "/lbaas/l7policies/policy-1/rules") != 1 {
@@ -407,7 +408,7 @@ func TestReconcileGatewayGraphObservesAttachedAndDetachingFragmentsTogether(t *t
 }
 
 func TestReconcileGatewayGraphDeletionValidatesEveryChildBeforeOneMutation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -437,7 +438,7 @@ func TestReconcileGatewayGraphDeletionValidatesEveryChildBeforeOneMutation(t *te
 }
 
 func TestReconcileGatewayGraphRecoversLostPoolCreateResponse(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	poolExists := false
@@ -447,26 +448,26 @@ func TestReconcileGatewayGraphRecoversLostPoolCreateResponse(t *testing.T) {
 			requests.record(request)
 			items := []any{}
 			if poolExists {
-				items = append(items, map[string]any{"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": safetyRouteTags(t, identity, rolePool)})
+				items = append(items, map[string]any{"id": "pool-1", "protocol": "HTTP", "lb_algorithm": "ROUND_ROBIN", "admin_state_up": true, "tags": openstacktest.ChildTags(t, identity, rolePool)})
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools":
 			requests.record(request)
 			poolExists = true
 			http.Error(w, "create response lost", http.StatusInternalServerError)
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"members": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
 			requests.record(request)
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{}})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{}})
 		case request.Method == http.MethodPost && request.URL.Path == "/lbaas/pools/pool-1/members":
 			requests.record(request)
 			w.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"member": map[string]any{"id": "member-1"}})
 		default:
 			base.ServeHTTP(w, request)
 		}
@@ -485,7 +486,7 @@ func TestReconcileGatewayGraphRecoversLostPoolCreateResponse(t *testing.T) {
 }
 
 func TestReconcileGatewayGraphUsesClassHealthMonitorSettings(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := &gatewayTransitionRequests{}
 	base := convergedRouteGraphHandler(t, requests, identity, true, true)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -502,7 +503,7 @@ func TestReconcileGatewayGraphUsesClassHealthMonitorSettings(t *testing.T) {
 					t.Errorf("monitor.%s = %v, want %v", field, got, want)
 				}
 			}
-			safetyWriteJSON(t, w, map[string]any{"healthmonitor": map[string]any{"id": "monitor-1"}})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitor": map[string]any{"id": "monitor-1"}})
 			return
 		}
 		base.ServeHTTP(w, request)

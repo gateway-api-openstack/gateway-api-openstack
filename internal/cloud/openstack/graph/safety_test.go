@@ -18,7 +18,6 @@ package graph
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -26,11 +25,10 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
-	"github.com/gophercloud/gophercloud/v2"
 )
 
 func TestEnsureFloatingIPValidatesEveryAttachedAddress(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	ownedDescription := identity.GatewayDescription(roleFloatingIP)
 
 	tests := []struct {
@@ -119,11 +117,11 @@ func TestEnsureFloatingIPValidatesEveryAttachedAddress(t *testing.T) {
 					return
 				}
 				assertGatewayFloatingIPDiscoveryQuery(t, request)
-				safetyWriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs})
+				openstacktest.WriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs})
 			})
 
 			requests := &gatewayTransitionRequests{}
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 			spec := completeGraphSpec(identity)
 			spec.Gateway.Spec.ExternalNetworkID = "external-network"
 			spec.Routes[0].Spec.GatewayRequirements.ExternalNetworkID = "external-network"
@@ -149,7 +147,7 @@ func TestEnsureFloatingIPValidatesEveryAttachedAddress(t *testing.T) {
 }
 
 func TestEnsureNoFloatingIPValidatesBeforeDeletion(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	managed := map[string]string{
 		"id": "managed-fip", "description": identity.GatewayDescription(roleFloatingIP),
 		"project_id": "project-a", "port_id": "vip-port", "fixed_ip_address": "192.0.2.10",
@@ -172,7 +170,7 @@ func TestEnsureNoFloatingIPValidatesBeforeDeletion(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				switch {
 				case request.Method == http.MethodGet && request.URL.Path == "/floatingips":
-					safetyWriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs})
+					openstacktest.WriteJSON(t, w, map[string]any{"floatingips": test.floatingIPs})
 				case request.Method == http.MethodDelete && request.URL.Path == "/floatingips/managed-fip":
 					deletes++
 					w.WriteHeader(http.StatusNoContent)
@@ -182,7 +180,7 @@ func TestEnsureNoFloatingIPValidatesBeforeDeletion(t *testing.T) {
 				}
 			})
 			requests := &gatewayTransitionRequests{}
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(convergedRouteGraphHandler(t, requests, identity, true, true)), Network: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 			result, err := provider.ReconcileGatewayGraph(context.Background(), completeGraphSpec(identity))
 			outcome := result.Outcome
 			if test.wantConflict && !errors.Is(err, cloud.ErrOwnershipConflict) {
@@ -202,11 +200,11 @@ func TestEnsureNoFloatingIPValidatesBeforeDeletion(t *testing.T) {
 }
 
 func TestBuildGatewayDeletionPlanUsesDedicatedListAPIs(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	requests := newSafetyRequestLog()
 
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(safetyGatewayGraphHandler(t, identity, "", requests)),
+		LoadBalancer: openstacktest.ServiceClient(safetyGatewayGraphHandler(t, identity, "", requests)),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 	deletionPlan, err := provider.buildGatewayDeletionPlan(context.Background(), identity, "load-balancer-1")
@@ -268,10 +266,10 @@ func TestBuildGatewayDeletionPlanUsesDedicatedListAPIs(t *testing.T) {
 func TestBuildGatewayDeletionPlanRejectsUnmanagedDescendants(t *testing.T) {
 	for _, resource := range []string{"listener", "policy", "rule", "pool", "member", "monitor"} {
 		t.Run(resource, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 
 			provider := newTestProvider(t, ServiceClients{
-				LoadBalancer: safetyServiceClient(safetyGatewayGraphHandler(t, identity, resource, newSafetyRequestLog())),
+				LoadBalancer: openstacktest.ServiceClient(safetyGatewayGraphHandler(t, identity, resource, newSafetyRequestLog())),
 				ProjectID:    "project-a",
 			}, ProviderConfig{})
 			_, err := provider.buildGatewayDeletionPlan(context.Background(), identity, "load-balancer-1")
@@ -294,7 +292,7 @@ func TestExecuteGatewayDeletionStepIgnoresAlreadyDeletedResource(t *testing.T) {
 		t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 		http.Error(w, "unexpected request", http.StatusNotFound)
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler)}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler)}, ProviderConfig{})
 
 	if err := provider.executeGatewayDeletionStep(context.Background(), step); err != nil {
 		t.Fatalf("executeGatewayDeletionStep() error = %v", err)
@@ -305,14 +303,14 @@ func TestExecuteGatewayDeletionStepIgnoresAlreadyDeletedResource(t *testing.T) {
 }
 
 func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	loadBalancerTags := safetyGatewayTags(t, identity, roleLoadBalancer)
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	ruleTags := safetyRouteTags(t, identity, roleRulePath)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
+	identity := openstacktest.Identity(t)
+	loadBalancerTags := openstacktest.LoadBalancerTags(t, identity)
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	ruleTags := openstacktest.ChildTags(t, identity, roleRulePath)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
 
 	var deletedLoadBalancer bool
 	deleted := make(map[string]int)
@@ -326,13 +324,13 @@ func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
 					"id": "load-balancer-1", "project_id": "project-a", "vip_port_id": "vip-port", "vip_address": "192.0.2.10", "tags": loadBalancerTags,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancers": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1":
 			if deletedLoadBalancer {
 				http.Error(w, "not found", http.StatusNotFound)
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
+			openstacktest.WriteJSON(t, w, map[string]any{"loadbalancer": map[string]any{
 				"id": "load-balancer-1", "project_id": "project-a", "vip_port_id": "vip-port", "vip_address": "192.0.2.10", "provisioning_status": "ACTIVE", "tags": loadBalancerTags,
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/listeners":
@@ -340,37 +338,37 @@ func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
 			if deleted["/lbaas/listeners/listener-1"] == 0 {
 				items = append(items, map[string]any{"id": "listener-1", "protocol": "HTTP", "protocol_port": 80, "tags": listenerTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"listeners": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies":
 			items := []any{}
 			if deleted["/lbaas/l7policies/policy-1"] == 0 {
 				items = append(items, map[string]any{"id": "policy-1", "position": 1, "tags": policyTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"l7policies": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/l7policies/policy-1/rules":
 			items := []any{}
 			if deleted["/lbaas/l7policies/policy-1/rules/rule-1"] == 0 {
 				items = append(items, map[string]any{"id": "rule-1", "tags": ruleTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"rules": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools":
 			items := []any{}
 			if deleted["/lbaas/pools/pool-1"] == 0 {
 				items = append(items, map[string]any{"id": "pool-1", "tags": poolTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/pools/pool-1/members":
 			items := []any{}
 			if deleted["/lbaas/pools/pool-1/members/member-1"] == 0 {
 				items = append(items, map[string]any{"id": "member-1", "address": "10.0.0.10", "protocol_port": 30080, "tags": memberTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"members": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"members": items})
 		case request.Method == http.MethodGet && request.URL.Path == "/lbaas/healthmonitors":
 			items := []any{}
 			if deleted["/lbaas/healthmonitors/monitor-1"] == 0 {
 				items = append(items, map[string]any{"id": "monitor-1", "tags": monitorTags})
 			}
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": items})
 		case request.Method == http.MethodDelete:
 			deleted[request.URL.Path]++
 			deletionOrder = append(deletionOrder, request.URL.Path)
@@ -402,7 +400,7 @@ func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
 					"id": "floating-ip-1", "project_id": "project-a", "port_id": "vip-port", "fixed_ip_address": "192.0.2.10", "description": floatingIPDescription,
 				})
 			}
-			safetyWriteJSON(t, w, map[string]any{"floatingips": items})
+			openstacktest.WriteJSON(t, w, map[string]any{"floatingips": items})
 		case request.Method == http.MethodDelete && request.URL.Path == "/floatingips/floating-ip-1":
 			deleted[request.URL.Path]++
 			deletionOrder = append(deletionOrder, request.URL.Path)
@@ -414,8 +412,8 @@ func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
 	})
 
 	provider := newTestProvider(t, ServiceClients{
-		LoadBalancer: safetyServiceClient(loadBalancerHandler),
-		Network:      safetyServiceClient(networkHandler),
+		LoadBalancer: openstacktest.ServiceClient(loadBalancerHandler),
+		Network:      openstacktest.ServiceClient(networkHandler),
 		ProjectID:    "project-a",
 	}, ProviderConfig{})
 	ready := false
@@ -471,8 +469,8 @@ func TestDeleteGatewayExecutesValidatedPlanWithoutCascade(t *testing.T) {
 }
 
 func TestFindGatewayLoadBalancerScopesAuthenticatedProject(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	tags := safetyGatewayTags(t, identity, roleLoadBalancer)
+	identity := openstacktest.Identity(t)
+	tags := openstacktest.LoadBalancerTags(t, identity)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/lbaas/loadbalancers" {
 			t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
@@ -484,11 +482,11 @@ func TestFindGatewayLoadBalancerScopesAuthenticatedProject(t *testing.T) {
 			http.Error(w, "unexpected project", http.StatusBadRequest)
 			return
 		}
-		safetyWriteJSON(t, w, map[string]any{"loadbalancers": []any{map[string]any{
+		openstacktest.WriteJSON(t, w, map[string]any{"loadbalancers": []any{map[string]any{
 			"id": "load-balancer-1", "project_id": "project-a", "tags": tags,
 		}}})
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 	loadBalancer, err := provider.findGatewayLoadBalancer(context.Background(), identity)
 	if err != nil {
 		t.Fatalf("findGatewayLoadBalancer() error = %v", err)
@@ -499,8 +497,8 @@ func TestFindGatewayLoadBalancerScopesAuthenticatedProject(t *testing.T) {
 }
 
 func TestObserveRoutePoliciesRejectsForeignPolicyOrRule(t *testing.T) {
-	identity := safetyTestIdentity(t)
-	managedPolicyTags := safetyRouteTags(t, identity, rolePolicyExact)
+	identity := openstacktest.Identity(t)
+	managedPolicyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
 	tests := []struct {
 		name       string
 		policyTags []string
@@ -514,20 +512,20 @@ func TestObserveRoutePoliciesRejectsForeignPolicyOrRule(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
 				case "/lbaas/pools":
-					safetyWriteJSON(t, w, map[string]any{"pools": []any{}})
+					openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{}})
 				case "/lbaas/l7policies":
 					if !safetyRequireQuery(t, w, request, "listener_id", "listener-1") {
 						return
 					}
-					safetyWriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{"id": "policy-1", "tags": test.policyTags}}})
+					openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{map[string]any{"id": "policy-1", "tags": test.policyTags}}})
 				case "/lbaas/l7policies/policy-1/rules":
-					safetyWriteJSON(t, w, map[string]any{"rules": []any{map[string]any{"id": "rule-1", "tags": test.ruleTags}}})
+					openstacktest.WriteJSON(t, w, map[string]any{"rules": []any{map[string]any{"id": "rule-1", "tags": test.ruleTags}}})
 				default:
 					t.Errorf("unexpected request: %s %s", request.Method, request.URL.RequestURI())
 					http.Error(w, "unexpected request", http.StatusNotFound)
 				}
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 			_, err := provider.observeGatewayRoutes(context.Background(), []Identity{identity}, cloud.GatewayState{LoadBalancerID: "load-balancer-1", Listeners: []cloud.ListenerState{{Key: cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}, ID: "listener-1"}}})
 			if !errors.Is(err, cloud.ErrOwnershipConflict) {
 				t.Fatalf("observeGatewayRoutes() error = %v, want ownership conflict", err)
@@ -568,12 +566,12 @@ func (log *safetyRequestLog) orderedPaths() []string {
 func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResource string, requests *safetyRequestLog) http.Handler {
 	t.Helper()
 	tags := map[string][]string{
-		"listener": safetyGatewayTags(t, identity, roleListener),
-		"policy":   safetyRouteTags(t, identity, rolePolicyExact),
-		"rule":     safetyRouteTags(t, identity, roleRulePath),
-		"pool":     safetyRouteTags(t, identity, rolePool),
-		"member":   safetyRouteTags(t, identity, roleMember),
-		"monitor":  safetyRouteTags(t, identity, roleMonitor),
+		"listener": openstacktest.ChildTags(t, identity, roleListener),
+		"policy":   openstacktest.ChildTags(t, identity, rolePolicyExact),
+		"rule":     openstacktest.ChildTags(t, identity, roleRulePath),
+		"pool":     openstacktest.ChildTags(t, identity, rolePool),
+		"member":   openstacktest.ChildTags(t, identity, roleMember),
+		"monitor":  openstacktest.ChildTags(t, identity, roleMonitor),
 	}
 	if unmanagedResource != "" {
 		tags[unmanagedResource] = []string{"owned-by=someone-else"}
@@ -595,7 +593,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"listeners": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"listeners": []any{
 				map[string]any{
 					"id":       "listener-1",
 					"protocol": "HTTP", "protocol_port": 80,
@@ -614,7 +612,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"l7policies": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"l7policies": []any{
 				map[string]any{
 					"id":          "policy-1",
 					"project_id":  "project-a",
@@ -629,7 +627,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"rules": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"rules": []any{
 				map[string]any{"id": "rule-1", "project_id": "project-a", "tags": tags["rule"]},
 			}})
 		case "/lbaas/pools":
@@ -639,7 +637,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"pools": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"pools": []any{
 				map[string]any{
 					"id":            "pool-1",
 					"project_id":    "project-a",
@@ -655,7 +653,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"members": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"members": []any{
 				map[string]any{"id": "member-1", "address": "10.0.0.10", "protocol_port": 30080, "project_id": "project-a", "pool_id": "pool-1", "tags": tags["member"]},
 			}})
 		case "/lbaas/healthmonitors":
@@ -665,7 +663,7 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 			if !safetyRequireQuery(t, w, request, "project_id", "project-a") {
 				return
 			}
-			safetyWriteJSON(t, w, map[string]any{"healthmonitors": []any{
+			openstacktest.WriteJSON(t, w, map[string]any{"healthmonitors": []any{
 				map[string]any{
 					"id": "monitor-1", "project_id": "project-a",
 					"pools": []any{map[string]any{"id": "pool-1"}}, "tags": tags["monitor"],
@@ -678,54 +676,10 @@ func safetyGatewayGraphHandler(t *testing.T, identity Identity, unmanagedResourc
 	})
 }
 
-func safetyTestIdentity(t *testing.T) Identity {
-	t.Helper()
-	identity, err := NewIdentity(cloud.Identity{
-		OpenStackProjectID: "project-a",
-		ClusterID:          "test-cluster",
-		Controller:         "example.com/openstack-gateway-controller",
-		GatewayNamespace:   "gateway-system",
-		GatewayName:        "example-gateway",
-		GatewayUID:         "gateway-uid",
-		RouteNamespace:     "application",
-		RouteName:          "example-route",
-		RouteUID:           "route-uid",
-	})
-	if err != nil {
-		t.Fatalf("NewIdentity() error = %v", err)
-	}
-	return identity
-}
-
-func safetyGatewayTags(t *testing.T, identity Identity, role string) []string {
-	t.Helper()
-	tags, err := identity.GatewayTags(role)
-	if role == roleListener {
-		tags, err = identity.ChildTags(role, testChildKey(role))
-	}
-	if err != nil {
-		t.Fatalf("GatewayTags(%q) error = %v", role, err)
-	}
-	return tags
-}
-
-func safetyRouteTags(t *testing.T, identity Identity, role string) []string {
-	t.Helper()
-	tags, err := identity.ChildTags(role, testChildKey(role))
-	if err != nil {
-		t.Fatalf("RouteTags(%q) error = %v", role, err)
-	}
-	return tags
-}
-
 type safetyRoundTripper func(*http.Request) (*http.Response, error)
 
 func (roundTrip safetyRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	return roundTrip(request)
-}
-
-func safetyServiceClient(handler http.Handler) *gophercloud.ServiceClient {
-	return openstacktest.ServiceClient(handler)
 }
 
 func safetyRequireQuery(t *testing.T, w http.ResponseWriter, request *http.Request, key, want string) bool {
@@ -736,35 +690,4 @@ func safetyRequireQuery(t *testing.T, w http.ResponseWriter, request *http.Reque
 		return false
 	}
 	return true
-}
-
-func safetyWriteJSON(t *testing.T, w http.ResponseWriter, value any) {
-	t.Helper()
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		t.Errorf("encode test response: %v", err)
-	}
-}
-
-func testChildKey(role string) cloud.ResourceKey {
-	key := cloud.ResourceKey{Kind: cloud.ResourceRule}
-	switch role {
-	case roleListener:
-		key.Kind, key.Listener = cloud.ResourceListener, cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}
-	case rolePolicyExact, rolePolicyPrefix, roleRulePath, roleRuleHost, roleRuleHeader:
-		key.Kind, key.Listener, key.Variant = cloud.ResourcePolicy, cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}, "exact"
-		if role == rolePolicyPrefix {
-			key.Variant = "prefix"
-		}
-		if role == roleRulePath {
-			key.Kind, key.Predicate = cloud.ResourcePredicate, "path"
-		}
-		if role == roleRuleHost {
-			key.Kind, key.Predicate = cloud.ResourcePredicate, "host"
-		}
-		if role == roleRuleHeader {
-			key.Kind, key.Predicate = cloud.ResourcePredicate, "header-0"
-		}
-	}
-	return key
 }

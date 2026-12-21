@@ -30,10 +30,11 @@ import (
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	openstackidentity "github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/identity"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestKeyedGraphPreservesUnchangedListenersAndRules(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 	first := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}
@@ -91,7 +92,7 @@ func TestKeyedGraphPreservesUnchangedListenersAndRules(t *testing.T) {
 }
 
 func TestKeyedGraphPendingListenerReplacementKeepsGatewayProgressing(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 	first := cloud.ListenerKey{Protocol: cloud.HTTPProtocol, Port: 80}
@@ -116,7 +117,7 @@ func TestKeyedGraphPendingListenerReplacementKeepsGatewayProgressing(t *testing.
 	spec.Gateway.Spec.Listeners = []cloud.ListenerSpec{{Key: first}, {Key: replacement}}
 	spec.Routes[0].Spec.Rules[0].Matches = slices.Delete(spec.Routes[0].Spec.Rules[0].Matches, 1, 2)
 	server.items["loadbalancers"]["load-balancer-1"]["provisioning_status"] = "PENDING_UPDATE"
-	provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: openstacktest.ServiceClient(server)}, ProviderConfig{})
 	mutations := server.mutations
 	result, err := provider.ReconcileGatewayGraph(t.Context(), spec)
 	if err != nil {
@@ -221,20 +222,20 @@ func TestKeyedGraphRejectsMisplacedAndDuplicateChildrenBeforeMutation(t *testing
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			spec := completeGraphSpec(identity)
 			spec.Routes[0].Spec.Gateway = cloud.GatewayState{}
 			server := newKeyedGraphServer(t, identity)
 			convergeKeyedGraph(t, server, spec)
 			test.alter(server)
 			before := server.mutations
-			_, err := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
+			_, err := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: openstacktest.ServiceClient(server)}, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
 			if !errors.Is(err, cloud.ErrOwnershipConflict) || server.mutations != before {
 				t.Fatalf("unsafe graph: err=%v mutations=%d", err, server.mutations-before)
 			}
 			spec.Gateway.Disposition = cloud.GraphDelete
 			spec.Routes = nil
-			_, err = newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: safetyServiceClient(server)}, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
+			_, err = newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: openstacktest.ServiceClient(server)}, ProviderConfig{}).ReconcileGatewayGraph(context.Background(), spec)
 			if !errors.Is(err, cloud.ErrOwnershipConflict) || server.mutations != before {
 				t.Fatalf("unsafe finalization: err=%v mutations=%d", err, server.mutations-before)
 			}
@@ -299,7 +300,7 @@ func convergeKeyedGraphAtVersion(t *testing.T, server *keyedGraphServer, spec cl
 	for range 160 {
 		before := server.mutations
 		// Reconstruct the provider on every pass to exercise durable discovery.
-		client := safetyServiceClient(server)
+		client := openstacktest.ServiceClient(server)
 		client.Microversion = microversion
 		provider := newTestProvider(t, ServiceClients{ProjectID: "project-a", LoadBalancer: client}, ProviderConfig{})
 		result, err := provider.ReconcileGatewayGraph(context.Background(), spec)
@@ -338,7 +339,7 @@ func newKeyedGraphServer(t *testing.T, identity Identity) *keyedGraphServer {
 	for _, kind := range []string{"loadbalancers", "listeners", "pools", "members", "healthmonitors", "l7policies", "rules"} {
 		s.items[kind] = map[string]map[string]any{}
 	}
-	s.items["loadbalancers"]["load-balancer-1"] = gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+	s.items["loadbalancers"]["load-balancer-1"] = gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 	return s
 }
 
@@ -376,7 +377,7 @@ func (s *keyedGraphServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			safetyWriteJSON(s.t, w, map[string]any{singular: item})
+			openstacktest.WriteJSON(s.t, w, map[string]any{singular: item})
 			return
 		}
 		values := []map[string]any{}
@@ -393,7 +394,7 @@ func (s *keyedGraphServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			values = append(values, item)
 		}
 		sort.Slice(values, func(i, j int) bool { return values[i]["id"].(string) < values[j]["id"].(string) })
-		safetyWriteJSON(s.t, w, map[string]any{kind: values})
+		openstacktest.WriteJSON(s.t, w, map[string]any{kind: values})
 		return
 	}
 	s.mutations++
@@ -456,7 +457,7 @@ func (s *keyedGraphServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		w.WriteHeader(http.StatusCreated)
 	}
-	safetyWriteJSON(s.t, w, map[string]any{singular: item})
+	openstacktest.WriteJSON(s.t, w, map[string]any{singular: item})
 }
 
 func (s *keyedGraphServer) renumber(listener, moved string, position int) {

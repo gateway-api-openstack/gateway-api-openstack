@@ -19,26 +19,23 @@ package httproute
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func TestReconcilersShareGatewayGraphCoordinator(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	t.Cleanup(cancel)
 	config := testConfig()
 	coordinator := &graph.Coordinator{}
-	provider := newBlockingGraphProvider()
+	provider := &recordingProvider{}
 	gateway := &gatewayv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:   "default",
@@ -46,7 +43,7 @@ func TestReconcilersShareGatewayGraphCoordinator(t *testing.T) {
 			UID:         "gateway-1",
 			Generation:  1,
 			Finalizers:  []string{config.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(config, "80"),
+			Annotations: controllertest.GatewayBindingAnnotations(config),
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
@@ -62,7 +59,7 @@ func TestReconcilersShareGatewayGraphCoordinator(t *testing.T) {
 	}
 	updateBindingFixture(t, config, route.Annotations, func(binding *controller.RouteBinding) { binding.Lifecycle = controller.RouteDetaching })
 	kubeClient := indexedFakeClientBuilder(testScheme(t), config).WithObjects(route).Build()
-	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(route), route); err != nil {
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(route), route); err != nil {
 		t.Fatal(err)
 	}
 	routeReconciler := newTestReconciler(Reconciler{Client: kubeClient, Coordinator: coordinator, APIReader: kubeClient, Config: config}, provider)
@@ -70,39 +67,34 @@ func TestReconcilersShareGatewayGraphCoordinator(t *testing.T) {
 	if err != nil || !present {
 		t.Fatalf("stored route identity = %#v, present %t, error %v", storedRouteIdentity, present, err)
 	}
-	releaseGatewayWriter, err := graph.Acquire(ctx, coordinator, string(gateway.UID))
-	if err != nil {
-		t.Fatalf("acquire Gateway graph: %v", err)
-	}
-	t.Cleanup(releaseGatewayWriter)
-
-	routeDone := make(chan error, 1)
-	go func() {
-		_, err := routeReconciler.deleteRoute(ctx, route.DeepCopy(), storedRouteIdentity)
-		routeDone <- err
-	}()
-	select {
-	case <-provider.routeObserved:
-		t.Fatal("HTTPRoute observed the graph while Gateway mutation was active")
-	case <-ctx.Done():
-		t.Fatalf("wait for blocked HTTPRoute reconciliation: %v", ctx.Err())
-	case <-time.After(25 * time.Millisecond):
-	}
-
-	releaseGatewayWriter()
-	select {
-	case <-provider.routeObserved:
-	case <-ctx.Done():
-		t.Fatalf("HTTPRoute did not observe the graph after Gateway mutation completed: %v", ctx.Err())
-	}
-	select {
-	case err := <-routeDone:
+	synctest.Test(t, func(t *testing.T) {
+		release, err := graph.Acquire(t.Context(), coordinator, string(gateway.UID))
 		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		done := make(chan error, 1)
+		go func() {
+			_, err := routeReconciler.deleteRoute(t.Context(), route.DeepCopy(), storedRouteIdentity)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("HTTPRoute deletion returned while the Gateway writer held the lock: %v", err)
+		default:
+		}
+		if len(provider.Calls) != 0 {
+			t.Fatal("HTTPRoute observed the graph while the Gateway writer held the lock")
+		}
+		release()
+		if err := <-done; err != nil {
 			t.Fatalf("delete HTTPRoute graph: %v", err)
 		}
-	case <-ctx.Done():
-		t.Fatalf("HTTPRoute reconciliation did not finish: %v", ctx.Err())
-	}
+		if deletes := provider.DeletedRoutes(); len(deletes) != 1 || deletes[0].RouteUID != string(route.UID) {
+			t.Fatalf("HTTPRoute deletions after the Gateway writer released the lock = %#v", deletes)
+		}
+	})
 }
 
 func TestHTTPRouteRevalidatesSnapshotAfterWaitingForGraph(t *testing.T) {
@@ -208,24 +200,4 @@ func TestHTTPRouteDeleteRevalidatesBindingAfterWaitingForGraph(t *testing.T) {
 	if len(provider.DeletedRoutes()) != 0 {
 		t.Fatalf("DeleteRoute calls = %d, want 0", len(provider.DeletedRoutes()))
 	}
-}
-
-type blockingGraphProvider struct {
-	routeObserved chan struct{}
-	routeOnce     sync.Once
-}
-
-func newBlockingGraphProvider() *blockingGraphProvider {
-	return &blockingGraphProvider{
-		routeObserved: make(chan struct{}),
-	}
-}
-
-func (p *blockingGraphProvider) ReconcileGatewayGraph(_ context.Context, spec cloud.GatewayGraphSpec) (cloud.GatewayGraphResult, error) {
-	for _, route := range spec.Routes {
-		if route.Disposition == cloud.GraphDelete {
-			p.routeOnce.Do(func() { close(p.routeObserved) })
-		}
-	}
-	return controllertest.ReadyGraphResult(spec), nil
 }

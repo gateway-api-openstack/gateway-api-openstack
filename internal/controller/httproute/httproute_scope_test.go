@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
@@ -117,10 +118,10 @@ func TestHTTPRouteDeferredStatusRetryPreservesConcurrentUpdates(t *testing.T) {
 	if ownStatus == nil {
 		t.Fatal("controller parent status was not written")
 	}
-	if condition := findCondition(ownStatus.Conditions, foreignCondition.Type); condition == nil || *condition != foreignCondition {
+	if condition := meta.FindStatusCondition(ownStatus.Conditions, foreignCondition.Type); condition == nil || *condition != foreignCondition {
 		t.Fatalf("concurrent condition = %#v, want %#v", condition, foreignCondition)
 	}
-	if condition := findCondition(ownStatus.Conditions, cfg.Domain()+"/Programmed"); condition == nil || condition.Status != metav1.ConditionTrue {
+	if condition := meta.FindStatusCondition(ownStatus.Conditions, cfg.Domain()+"/Programmed"); condition == nil || condition.Status != metav1.ConditionTrue {
 		t.Fatalf("Programmed condition = %#v", condition)
 	}
 }
@@ -388,7 +389,7 @@ func TestHTTPRouteDetachReplacesPartialProviderFailureCheckpoint(t *testing.T) {
 		!controller.ParentRefsEqual(current.Status.Parents[0].ParentRef, current.Namespace, parent, current.Namespace) {
 		t.Fatalf("HTTPRoute parent statuses after checkpoint = %#v", current.Status.Parents)
 	}
-	programmed := findCondition(current.Status.Parents[0].Conditions, cfg.Domain()+"/Programmed")
+	programmed := meta.FindStatusCondition(current.Status.Parents[0].Conditions, cfg.Domain()+"/Programmed")
 	if programmed == nil || programmed.Status != metav1.ConditionFalse || programmed.Reason != "Invalid" {
 		t.Fatalf("Programmed condition after checkpoint = %#v", programmed)
 	}
@@ -412,9 +413,7 @@ func TestHTTPRouteDeferredStatusRejectsControllerHandoff(t *testing.T) {
 		WithStatusSubresource(route).
 		WithObjects(class, gateway, route).
 		Build()
-	liveReader := &gatewayClassFlipReader{
-		Client: kubeClient, className: class.Name, afterFirst: foreignClass,
-	}
+	liveReader := &controllertest.GatewayClassAfterFirstRead{Reader: kubeClient, GatewayClass: foreignClass}
 	provider := &recordingProvider{}
 	reconciler := newTestReconciler(Reconciler{
 		Client: kubeClient, APIReader: liveReader,
@@ -637,31 +636,6 @@ func TestApplyRouteParentStatusesKeepsRequiredEmptyArray(t *testing.T) {
 	if route.Status.Parents == nil {
 		t.Fatal("status.parents is nil, want the required empty array")
 	}
-}
-
-func findCondition(conditions []metav1.Condition, conditionType string) *metav1.Condition {
-	for index := range conditions {
-		if conditions[index].Type == conditionType {
-			return &conditions[index]
-		}
-	}
-	return nil
-}
-
-func findRouteParentCondition(
-	route *gatewayv1.HTTPRoute,
-	controllerName gatewayv1.GatewayController,
-	parent gatewayv1.ParentReference,
-	conditionType string,
-) *metav1.Condition {
-	for index := range route.Status.Parents {
-		status := &route.Status.Parents[index]
-		if status.ControllerName == controllerName &&
-			controller.ParentRefsEqual(status.ParentRef, route.Namespace, parent, route.Namespace) {
-			return findCondition(status.Conditions, conditionType)
-		}
-	}
-	return nil
 }
 
 type conflictOnceRouteStatusClient struct {

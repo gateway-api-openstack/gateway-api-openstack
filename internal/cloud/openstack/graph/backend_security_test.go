@@ -27,11 +27,12 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 )
 
 func TestBackendSecurityFailureRetainsRouteRetryAndRecovers(t *testing.T) {
 	const serverID = "12345678-1234-1234-1234-123456789abc"
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	spec := completeGraphSpec(identity)
 	spec.Routes[0].Spec.BackendSecurityGroupIDs = []string{"sg-a"}
 	spec.Routes[0].Spec.Rules[0].Members[0].ProviderID = "openstack:///" + serverID
@@ -44,7 +45,7 @@ func TestBackendSecurityFailureRetainsRouteRetryAndRecovers(t *testing.T) {
 				t.Fatal("created load balancer before validating backend access")
 			}
 			writer.WriteHeader(http.StatusCreated)
-			safetyWriteJSON(t, writer, map[string]any{"loadbalancer": map[string]any{"id": "lb-1", "project_id": "project-a"}})
+			openstacktest.WriteJSON(t, writer, map[string]any{"loadbalancer": map[string]any{"id": "lb-1", "project_id": "project-a"}})
 			return
 		}
 		if request.Method != http.MethodGet {
@@ -52,17 +53,17 @@ func TestBackendSecurityFailureRetainsRouteRetryAndRecovers(t *testing.T) {
 		}
 		switch request.URL.Path {
 		case "/lbaas/loadbalancers":
-			safetyWriteJSON(t, writer, map[string]any{"loadbalancers": []any{}})
+			openstacktest.WriteJSON(t, writer, map[string]any{"loadbalancers": []any{}})
 		case "/floatingips":
-			safetyWriteJSON(t, writer, map[string]any{"floatingips": []any{}})
+			openstacktest.WriteJSON(t, writer, map[string]any{"floatingips": []any{}})
 		case "/security-groups/sg-a":
 			rules := []any{}
 			if allowed {
 				rules = append(rules, map[string]any{"direction": "ingress", "ethertype": "IPv4", "protocol": "tcp", "port_range_min": 30080, "port_range_max": 30080})
 			}
-			safetyWriteJSON(t, writer, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
+			openstacktest.WriteJSON(t, writer, map[string]any{"security_group": map[string]any{"id": "sg-a", "project_id": "project-a", "security_group_rules": rules}})
 		case "/ports":
-			safetyWriteJSON(t, writer, map[string]any{"ports": []any{map[string]any{
+			openstacktest.WriteJSON(t, writer, map[string]any{"ports": []any{map[string]any{
 				"id": "worker-port", "project_id": "project-a", "device_id": serverID, "device_owner": "compute:nova",
 				"admin_state_up": true, "port_security_enabled": true, "security_groups": []string{"sg-a", "foreign-group"},
 				"fixed_ips": []any{map[string]any{"subnet_id": "member-subnet", "ip_address": "10.0.0.10"}},
@@ -71,7 +72,7 @@ func TestBackendSecurityFailureRetainsRouteRetryAndRecovers(t *testing.T) {
 			t.Fatalf("unexpected observation: %s", request.URL)
 		}
 	})
-	provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler), Network: safetyServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
+	provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), Network: openstacktest.ServiceClient(handler), ProjectID: "project-a"}, ProviderConfig{})
 	_, err := provider.ReconcileGatewayGraph(context.Background(), spec)
 	var component *cloud.GraphError
 	category, _ := cloud.ErrorCategoryOf(err)
@@ -95,7 +96,7 @@ func TestBackendSecurityFailureRetainsRouteRetryAndRecovers(t *testing.T) {
 }
 
 func TestDesiredRouteRejectsConflictingMemberProviderIDs(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	provider := newTestProvider(t, ServiceClients{ProjectID: "project-a"}, ProviderConfig{})
 	for _, test := range []struct {
 		name       string
@@ -136,7 +137,7 @@ func TestRouteCleanupDoesNotRequireReferencedSecurityGroups(t *testing.T) {
 		{name: "owned route already absent"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			requests := &gatewayTransitionRequests{}
 			base := gatewayWithoutChildrenHandler(t, identity, requests)
 			if test.children {
@@ -145,9 +146,9 @@ func TestRouteCleanupDoesNotRequireReferencedSecurityGroups(t *testing.T) {
 			handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				if request.Method == http.MethodGet && request.URL.Path == "/lbaas/loadbalancers/load-balancer-1" {
 					requests.record(request)
-					loadBalancer := gatewayTransitionLoadBalancer(safetyGatewayTags(t, identity, roleLoadBalancer), "ACTIVE")
+					loadBalancer := gatewayTransitionLoadBalancer(openstacktest.LoadBalancerTags(t, identity), "ACTIVE")
 					loadBalancer["vip_sg_ids"] = []string{"deleted-frontend-group"}
-					safetyWriteJSON(t, writer, map[string]any{"loadbalancer": loadBalancer})
+					openstacktest.WriteJSON(t, writer, map[string]any{"loadbalancer": loadBalancer})
 					return
 				}
 				if request.Method == http.MethodPut && request.URL.Path == "/lbaas/l7policies/policy-1" {
@@ -160,7 +161,7 @@ func TestRouteCleanupDoesNotRequireReferencedSecurityGroups(t *testing.T) {
 					if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body.Policy.AdminStateUp == nil || *body.Policy.AdminStateUp {
 						t.Fatalf("cleanup did not disable the policy: %+v, %v", body, err)
 					}
-					safetyWriteJSON(t, writer, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
+					openstacktest.WriteJSON(t, writer, map[string]any{"l7policy": map[string]any{"id": "policy-1"}})
 					return
 				}
 				base.ServeHTTP(writer, request)
@@ -174,7 +175,7 @@ func TestRouteCleanupDoesNotRequireReferencedSecurityGroups(t *testing.T) {
 				}
 				emptyFloatingIPHandler(t, requests).ServeHTTP(writer, request)
 			})
-			provider := newTestProvider(t, ServiceClients{LoadBalancer: safetyServiceClient(handler), Network: safetyServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
+			provider := newTestProvider(t, ServiceClients{LoadBalancer: openstacktest.ServiceClient(handler), Network: openstacktest.ServiceClient(network), ProjectID: "project-a"}, ProviderConfig{})
 			// The production DeleteRoute action preserves the Gateway and carries
 			// only the immutable identity needed to delete its route fragment.
 			result, err := provider.ReconcileGatewayGraph(context.Background(), cloud.GatewayGraphSpec{

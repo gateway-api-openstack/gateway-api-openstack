@@ -33,11 +33,12 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/clients"
 	openstackidentity "github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/identity"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 )
 
 func TestScanReturnsMatchedGraphUsingReadOnlyPaginatedQueries(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	fixture := newAuditScanFixture(t, identity)
 	fixture.paginate = true
 
@@ -149,7 +150,7 @@ func TestScanReturnsMatchedGraphUsingReadOnlyPaginatedQueries(t *testing.T) {
 		"198.51.100.44",
 		"203.0.113.44",
 		identity.Value().OpenStackProjectID,
-		strings.Join(safetyGatewayTags(t, identity, roleLoadBalancer), ","),
+		strings.Join(openstacktest.LoadBalancerTags(t, identity), ","),
 		identity.GatewayDescription(roleFloatingIP),
 	} {
 		if strings.Contains(string(encoded), sensitive) {
@@ -159,7 +160,7 @@ func TestScanReturnsMatchedGraphUsingReadOnlyPaginatedQueries(t *testing.T) {
 }
 
 func TestScanClassifiesOwnershipFindings(t *testing.T) {
-	current := safetyTestIdentity(t)
+	current := openstacktest.Identity(t)
 	currentGateway := auditGatewayIdentity(current.Value())
 
 	tests := []struct {
@@ -187,7 +188,7 @@ func TestScanClassifiesOwnershipFindings(t *testing.T) {
 				fixture.keepOnlyLoadBalancers()
 				stale := current.Value()
 				stale.GatewayUID = "deleted-gateway-uid"
-				fixture.loadBalancers[0]["tags"] = auditGatewayTagsFor(t, stale, roleLoadBalancer)
+				fixture.loadBalancers[0]["tags"] = auditLoadBalancerTags(t, stale)
 			},
 			records: []audit.OwnershipRecord{{
 				Identity: currentGateway,
@@ -312,7 +313,7 @@ func TestScanClassifiesOwnershipFindings(t *testing.T) {
 }
 
 func TestScanSortsFindingsDeterministically(t *testing.T) {
-	base := safetyTestIdentity(t)
+	base := openstacktest.Identity(t)
 	identityA := auditIdentityForGateway(t, base.Value(), "gateway-a", "gateway-a-uid")
 	identityB := auditIdentityForGateway(t, base.Value(), "gateway-b", "gateway-b-uid")
 	fixture := newAuditScanFixture(t, base)
@@ -341,7 +342,7 @@ func TestScanSortsFindingsDeterministically(t *testing.T) {
 }
 
 func TestScanOmitsUnattributedDetachedFloatingIP(t *testing.T) {
-	current := safetyTestIdentity(t)
+	current := openstacktest.Identity(t)
 	foreignValue := current.Value()
 	foreignValue.ClusterID = "another-cluster"
 	foreignValue.Controller = "other.example/gateway-controller"
@@ -390,8 +391,8 @@ func TestScanRejectsProjectMismatchBeforeRequest(t *testing.T) {
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	})
 	provider := NewScanner(clients.ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
-		Network:      safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
+		Network:      openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, 0)
 
@@ -437,13 +438,13 @@ type auditScanFixture struct {
 
 func newAuditScanFixture(t *testing.T, identity openstackidentity.Identity) *auditScanFixture {
 	t.Helper()
-	loadBalancerTags := append(safetyGatewayTags(t, identity, roleLoadBalancer), "raw-private-tag=customer-a")
-	listenerTags := safetyGatewayTags(t, identity, roleListener)
-	poolTags := safetyRouteTags(t, identity, rolePool)
-	memberTags := safetyRouteTags(t, identity, roleMember)
-	monitorTags := safetyRouteTags(t, identity, roleMonitor)
-	policyTags := safetyRouteTags(t, identity, rolePolicyExact)
-	ruleTags := safetyRouteTags(t, identity, roleRulePath)
+	loadBalancerTags := append(openstacktest.LoadBalancerTags(t, identity), "raw-private-tag=customer-a")
+	listenerTags := openstacktest.ChildTags(t, identity, roleListener)
+	poolTags := openstacktest.ChildTags(t, identity, rolePool)
+	memberTags := openstacktest.ChildTags(t, identity, roleMember)
+	monitorTags := openstacktest.ChildTags(t, identity, roleMonitor)
+	policyTags := openstacktest.ChildTags(t, identity, rolePolicyExact)
+	ruleTags := openstacktest.ChildTags(t, identity, roleRulePath)
 
 	return &auditScanFixture{
 		t: t,
@@ -493,8 +494,8 @@ func newAuditScanFixture(t *testing.T, identity openstackidentity.Identity) *aud
 func (f *auditScanFixture) provider() *Scanner {
 	handler := http.HandlerFunc(f.serveHTTP)
 	return NewScanner(clients.ServiceClients{
-		LoadBalancer: safetyServiceClient(handler),
-		Network:      safetyServiceClient(handler),
+		LoadBalancer: openstacktest.ServiceClient(handler),
+		Network:      openstacktest.ServiceClient(handler),
 		ProjectID:    "project-a",
 	}, 0)
 }
@@ -551,7 +552,7 @@ func (f *auditScanFixture) writeCollection(w http.ResponseWriter, request *http.
 		query := request.URL.Query()
 		query.Set("page", "2")
 		next := "http://openstack.test" + request.URL.Path + "?" + query.Encode()
-		safetyWriteJSON(f.t, w, map[string]any{
+		openstacktest.WriteJSON(f.t, w, map[string]any{
 			key:            items,
 			key + "_links": []any{map[string]any{"rel": "next", "href": next}},
 		})
@@ -560,7 +561,7 @@ func (f *auditScanFixture) writeCollection(w http.ResponseWriter, request *http.
 	if f.paginate {
 		items = nil
 	}
-	safetyWriteJSON(f.t, w, map[string]any{key: items})
+	openstacktest.WriteJSON(f.t, w, map[string]any{key: items})
 }
 
 func (f *auditScanFixture) record(request *http.Request) {
@@ -654,17 +655,17 @@ func auditLoadBalancer(t *testing.T, id, portID string, identity openstackidenti
 	return map[string]any{
 		"id": id, "project_id": identity.Value().OpenStackProjectID,
 		"provider": "amphora", "provisioning_status": "ACTIVE",
-		"vip_port_id": portID, "tags": safetyGatewayTags(t, identity, roleLoadBalancer),
+		"vip_port_id": portID, "tags": openstacktest.LoadBalancerTags(t, identity),
 	}
 }
 
-func auditGatewayTagsFor(t *testing.T, identity cloud.Identity, role string) []string {
+func auditLoadBalancerTags(t *testing.T, identity cloud.Identity) []string {
 	t.Helper()
 	providerIdentity, err := openstackidentity.NewIdentity(identity)
 	if err != nil {
 		t.Fatalf("openstackidentity.NewIdentity() error = %v", err)
 	}
-	return safetyGatewayTags(t, providerIdentity, role)
+	return openstacktest.LoadBalancerTags(t, providerIdentity)
 }
 
 func auditFindingIDs(findings []audit.ResourceFinding) []string {

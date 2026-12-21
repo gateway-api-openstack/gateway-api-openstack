@@ -41,6 +41,7 @@ import (
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 	gatewaycontroller "github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/gateway"
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/graph"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller/internal/controllertest"
 )
 
 func routeBindingFinalizers(cfg Config, gatewayNamespace, gatewayName, gatewayUID string) []string {
@@ -141,21 +142,8 @@ func TestHTTPRouteReconcileBuildsNodePortMembers(t *testing.T) {
 	scheme := testScheme(t)
 	cfg := testConfig()
 	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "openstack"}, Spec: gatewayv1.GatewayClassSpec{ControllerName: cfg.ControllerName}}
-	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default", Name: "edge", UID: "gateway-uid", Generation: 1,
-			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg, "8081"),
-		},
-		Spec: gatewayv1.GatewaySpec{GatewayClassName: "openstack", Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 8081}}},
-		Status: gatewayv1.GatewayStatus{Conditions: []metav1.Condition{{
-			Type:               string(gatewayv1.GatewayConditionProgrammed),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: 1,
-			Reason:             string(gatewayv1.GatewayReasonProgrammed),
-			LastTransitionTime: metav1.Now(),
-		}}},
-	}
+	gateway := controllertest.ProgrammedGateway(cfg)
+	gateway.Spec.Listeners[0].Port = 8081
 	topology := testBoundTopology()
 	topology.Topology.VIPSecurityGroupIDs = []string{"33333333-3333-3333-3333-333333333333"}
 	topology.Topology.BackendSecurityGroupIDs = []string{"44444444-4444-4444-4444-444444444444"}
@@ -322,7 +310,7 @@ func TestHTTPRouteParentChangeDetachesOldGatewayWhileNewGatewayPending(t *testin
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "default", Name: "new-gateway", UID: "new-gateway-uid", Generation: 1,
 			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg, "80"),
+			Annotations: controllertest.GatewayBindingAnnotations(cfg),
 		},
 		Spec: gatewayv1.GatewaySpec{
 			GatewayClassName: "openstack",
@@ -1138,24 +1126,7 @@ func TestNodePortMembersHonorsExternalTrafficPolicyLocal(t *testing.T) {
 }
 
 func programmedTestGateway(cfg Config) *gatewayv1.Gateway {
-	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default", Name: "edge", UID: "gateway-uid", Generation: 1,
-			Finalizers:  []string{cfg.GatewayFinalizer()},
-			Annotations: gatewayBindingAnnotations(cfg, "80"),
-		},
-		Spec: gatewayv1.GatewaySpec{
-			GatewayClassName: "openstack",
-			Listeners:        []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}},
-		},
-		Status: gatewayv1.GatewayStatus{Conditions: []metav1.Condition{{
-			Type:               string(gatewayv1.GatewayConditionProgrammed),
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: 1,
-			Reason:             string(gatewayv1.GatewayReasonProgrammed),
-			LastTransitionTime: metav1.Now(),
-		}}},
-	}
+	gateway := controllertest.ProgrammedGateway(cfg)
 	completeGatewayTopologyFixture(cfg, gateway)
 	return gateway
 }

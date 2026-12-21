@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayconsts "sigs.k8s.io/gateway-api/pkg/consts"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/controller"
 )
@@ -35,13 +34,6 @@ type Config = controller.Config
 const gatewayAPIExperimentalGroup = "gateway.networking.x-k8s.io"
 
 var ObserveGatewayAPIVersion = controller.ObserveGatewayAPIVersion
-
-var requiredGatewayAPICRDs = []string{
-	"gatewayclasses.gateway.networking.k8s.io",
-	"gateways.gateway.networking.k8s.io",
-	"httproutes.gateway.networking.k8s.io",
-	"referencegrants.gateway.networking.k8s.io",
-}
 
 func testConfig() Config {
 	return Config{ControllerName: "example.com/gateway-api-openstack"}
@@ -70,16 +62,6 @@ func testScheme(t *testing.T) *runtime.Scheme {
 		t.Fatal(err)
 	}
 	return scheme
-}
-
-func unsupportedGatewayAPICRDs() []client.Object {
-	definitions := supportedGatewayAPICRDs()
-	for _, definition := range definitions {
-		if definition.GetName() == "httproutes.gateway.networking.k8s.io" {
-			definition.SetAnnotations(map[string]string{gatewayconsts.BundleVersionAnnotation: "v1.5.0"})
-		}
-	}
-	return definitions
 }
 
 type fakeFieldIndexer struct {

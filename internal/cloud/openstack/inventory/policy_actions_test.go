@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gateway-api-openstack/gateway-api-openstack/internal/audit"
+	"github.com/gateway-api-openstack/gateway-api-openstack/internal/cloud/openstack/internal/openstacktest"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/l7policies"
 )
 
@@ -71,7 +72,7 @@ func TestScanClassifiesPolicyActionsWithoutAssumingAPool(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			identity := safetyTestIdentity(t)
+			identity := openstacktest.Identity(t)
 			fixture := newAuditScanFixture(t, identity)
 			fixture.paginate = true
 			fixture.pools, fixture.members, fixture.monitors = nil, nil, nil
@@ -114,7 +115,7 @@ func TestScanClassifiesPolicyActionsWithoutAssumingAPool(t *testing.T) {
 
 func TestScanValidatesPoolLinksOnRejectionPolicies(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
-		identity := safetyTestIdentity(t)
+		identity := openstacktest.Identity(t)
 		fixture := newAuditScanFixture(t, identity)
 		fixture.policies[0]["action"] = string(l7policies.ActionReject)
 		if foreign {
@@ -136,11 +137,11 @@ func TestScanValidatesPoolLinksOnRejectionPolicies(t *testing.T) {
 }
 
 func TestAuditDetectsPolicyActionChangesDuringObservation(t *testing.T) {
-	identity := safetyTestIdentity(t)
+	identity := openstacktest.Identity(t)
 	candidate := auditCandidate{
 		service: auditServiceOctavia, resourceType: auditTypeL7Policy,
 		id: "policy-1", projectID: identity.Value().OpenStackProjectID,
-		tags: safetyRouteTags(t, identity, rolePolicyExact), policyAction: string(l7policies.ActionReject),
+		tags: openstacktest.ChildTags(t, identity, rolePolicyExact), policyAction: string(l7policies.ActionReject),
 		reportedParents: singletonStringSet("listener-1"), observedParents: singletonStringSet("listener-1"),
 	}
 	candidates := auditCandidateSet{}

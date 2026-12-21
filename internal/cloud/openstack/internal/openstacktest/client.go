@@ -17,8 +17,10 @@ limitations under the License.
 package openstacktest
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
 )
@@ -44,4 +46,13 @@ func (transport handlerTransport) RoundTrip(request *http.Request) (*http.Respon
 	result := response.Result()
 	result.Request = request
 	return result, nil
+}
+
+// WriteJSON writes one JSON response for a fake service.
+func WriteJSON(t *testing.T, writer http.ResponseWriter, value any) {
+	t.Helper()
+	writer.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(writer).Encode(value); err != nil {
+		t.Errorf("encode test response: %v", err)
+	}
 }

@@ -209,6 +209,7 @@ func testGatewayDependencyWatches(t *testing.T, restConfig *rest.Config) {
 }
 
 func testNamespaceListenerWatch(t *testing.T, apiClient client.Client, config controller.Config, gatewayNamespace, className string) {
+	t.Helper()
 	ctx := t.Context()
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "watch-routes-envtest"}}
 	gateway := &gatewayv1.Gateway{
