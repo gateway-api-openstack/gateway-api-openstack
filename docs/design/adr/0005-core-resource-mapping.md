@@ -119,12 +119,19 @@ The [roadmap](../../../ROADMAP.md#external-dependencies-and-controller-integrati
 
 | Required behavior | Current constraint and verification |
 | --- | --- |
-| Match precedence and HTTP errors | Octavia evaluates [REJECT, redirect, and forwarding actions in different orders](https://docs.openstack.org/octavia/latest/user/guides/l7.html#policy-position). A catch-all REJECT could hide a more specific forwarding rule. Verify both a specific forward under a broad redirect and an invalid backend at its original priority. The [octavia-lib](https://review.opendev.org/c/openstack/octavia-lib/+/1012714) and [Octavia](https://review.opendev.org/c/openstack/octavia/+/1012715) proposals set the code on an individual REJECT policy. They do not change match precedence or provide an unmatched-request fallback. |
+| Match precedence and HTTP errors | Octavia gives [REJECT and redirect actions precedence over forwarding](https://docs.openstack.org/octavia/latest/user/guides/l7.html#policy-position). Verify a specific forward under a broad redirect, an invalid backend at its original priority, and a 404 for an unmatched request. |
 | RequestHeaderModifier | Listener [header insertion](https://github.com/openstack/octavia/blob/19.0.0/octavia/api/v2/controllers/listener.py) supports a fixed set of forwarding and TLS headers. Core requires route-level add, set, and remove operations after matching the original request. Verify the header received by the backend and isolation between rules. |
 | RequestRedirect with an omitted hostname | Octavia [validates a fixed absolute redirect URL](https://github.com/openstack/octavia/blob/19.0.0/octavia/common/validate.py). A wildcard or hostless listener must be able to retain the arbitrary hostname in the incoming request, along with the unchanged path and query. |
 | Header, hostname, and redirect field lengths | A valid Gateway API input can exceed the [L7 representation limits](#l7-representation-limits) or the API field for a fixed redirect URL. A mapping must preserve the whole field, including commas and escaped bytes, for requests that match and for near misses. |
 | Weighted Service backends | One [L7 policy](https://docs.openstack.org/api-ref/load-balancer/v2/index.html#create-an-l7-policy) redirects to one pool. [Member weights](https://docs.openstack.org/api-ref/load-balancer/v2/index.html#create-member) cannot express the error share of a backend with no usable members. [ADR 0008](0008-http-response-and-certificate-boundaries.md#backend-selection) gives the counterexample and required outcomes. |
 | HTTPS | Octavia takes key manager references, and its Amphora driver does not attach a hostname selector to each certificate reference. [ADR 0008](0008-http-response-and-certificate-boundaries.md#certificate-publication) describes the PKCS12 codec requirements, lost-response recovery, and the observed SNI limitation. |
+
+The [octavia-lib proposal](https://review.opendev.org/c/openstack/octavia-lib/+/1012714) carries `reject_http_code` to the provider, and the [Octavia proposal](https://review.opendev.org/c/openstack/octavia/+/1012715) applies it to a REJECT policy.
+Operators could set or clear that code with the [proposed CLI option](https://review.opendev.org/c/openstack/python-octaviaclient/+/1021379).
+The Gateway controller calls the Octavia API directly.
+
+A separate [Octavia specification](https://review.opendev.org/c/openstack/octavia/+/1018604) proposes choosing the first matching policy by position across action types.
+It preserves the existing behavior for unmatched requests, so the Gateway's default 404 still needs a verified mapping.
 
 An unknown capability blocks new programming while allowing ownership-verified cleanup.
 Development on a pinned upstream change must identify the provisional API, test its behavior and revisit those tests on the named release.

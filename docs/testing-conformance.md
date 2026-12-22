@@ -85,7 +85,6 @@ Upstream cleanup runs before the runner checks that fixture namespaces and class
 That check does not replace the independent cloud ownership audit and leak checks.
 Incomplete cleanup retains the run lock and requires operator recovery with the installed controller and credentials available.
 Remove the lock only after verifying that the prior run's Kubernetes and owned cloud resources are absent.
-Do not publish a conformance claim from a diagnostic run or an inconsistent report.
 
 ## Record conformance gaps
 
@@ -101,7 +100,6 @@ For each gap, identify the failing assertion and whether the follow-up belongs i
 ## Publish results
 
 For a Conformant listing, run the profile against an immutable version, with the controller's verified features declared in GatewayClass status.
-The Phase 5 gate requires every Core test and every test for declared Extended features to pass.
 The [upstream reporting rules](https://github.com/kubernetes-sigs/gateway-api/blob/main/conformance/reports/README.md) and [conformance policy](https://gateway-api.sigs.k8s.io/docs/conformance/levels/) define eligible results, including whether partial reports are accepted.
 Check the version window and skip limit in the [list generator](https://github.com/kubernetes-sigs/gateway-api/blob/main/tools/implist/main.go) and [report validation](https://github.com/kubernetes-sigs/gateway-api/blob/main/conformance/apis/v1/conformancereport.go) before a submission run.
 

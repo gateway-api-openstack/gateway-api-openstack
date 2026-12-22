@@ -2,19 +2,14 @@
 
 The project is pre-alpha and targets a Conformant upstream listing for GATEWAY-HTTP.
 The controller uses Gateway API v1.6.1 Standard Channel.
-The planned development checks on a shared OpenStack project are complete for the current HTTP implementation.
+The [compatibility record](docs/providers/compatibility.md) lists the HTTP scenarios verified in a shared OpenStack project.
 Phase 4 still needs isolated cloud validation, and Phase 5 still needs upstream APIs, controller integration, and a passing profile report.
-The [compatibility record](docs/providers/compatibility.md) describes what has been tested.
 
 ## Product contract
 
-The controller provisions Octavia Amphora resources directly for HTTP traffic.
+Each phase preserves the [Gateway ownership and reconciliation rules](docs/design/architecture.md#product-contract).
+The [implementation summary](README.md#current-implementation) describes the HTTP behavior available today.
 Terminated HTTPS is a Phase 5 goal.
-One Gateway owns one load balancer and its dependent graph.
-One deployment uses one OpenStack cloud, region, authenticated project, and credential scope.
-The controller does not adopt existing resources, modify OCCM graphs, or manage tenant network topology.
-Unsupported behavior is rejected through standard Gateway API status.
-The [architecture](docs/design/architecture.md) defines the ownership and reconciliation rules that every phase must preserve.
 
 ## Phase overview
 
@@ -119,10 +114,6 @@ Follow the [operator procedures](docs/testing-openstack-e2e.md#operator-driven-v
 ## Phase 5 - Complete GATEWAY-HTTP conformance
 
 **Milestone:** `v0.5.0`
-
-The current controller supports one selected HTTPRoute per Gateway.
-Development builds cover the [HTTP and Endpoint features](README.md#current-implementation), including 1,024-character path replacement and status updates for denied Route attachments.
-The [compatibility record](docs/providers/compatibility.md#evidence-matrix) tracks traffic and cleanup results.
 
 The conformance target is the pinned GATEWAY-HTTP profile in one documented IPv4 Amphora environment.
 Use Endpoint mode for the upstream Service inputs and Kubernetes TLS Secrets for certificates.

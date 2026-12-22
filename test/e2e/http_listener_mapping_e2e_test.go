@@ -53,7 +53,7 @@ func (s *openStackSuite) verifyWildcardPrefixRouting(ctx context.Context, gatewa
 		Name: "wildcard", Protocol: gatewayv1.HTTPProtocolType, Port: listenerPort, Hostname: &wildcard,
 	})
 	route.Hostnames = append(route.Hostnames, wildcard)
-	route.ParentRefs = append(route.ParentRefs, gatewayv1.ParentReference{Name: gatewayName, SectionName: ptr.To(gatewayv1.SectionName("wildcard"))})
+	route.ParentRefs = append(route.ParentRefs, listenerParentRef("wildcard"))
 	route.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
 		Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To("/echo"),
 	}}}
@@ -64,7 +64,7 @@ func (s *openStackSuite) verifyWildcardPrefixRouting(ctx context.Context, gatewa
 	if err := s.patchRoutingRoute(ctx, key, s.routeUID, *route); err != nil {
 		return err
 	}
-	if err := s.waitRoutingParents(ctx, key, 2); err != nil {
+	if err := s.waitRoutingParents(ctx, key, route.ParentRefs); err != nil {
 		return fmt.Errorf("wait for wildcard Route parents: %w", err)
 	}
 	if err := s.waitRoutingListeners(ctx, map[gatewayv1.SectionName]int32{listenerName: 1, "wildcard": 1}, ""); err != nil {
@@ -107,7 +107,7 @@ func (s *openStackSuite) verifyPhysicalListenerPorts(ctx context.Context, gatewa
 				return err
 			}
 		}
-		if err := s.waitRoutingParents(ctx, key, 2); err != nil {
+		if err := s.waitRoutingParents(ctx, key, route.ParentRefs); err != nil {
 			return fmt.Errorf("wait for Route parents at port %d: %w", port, err)
 		}
 		if err := s.waitRoutingListeners(ctx, map[gatewayv1.SectionName]int32{listenerName: 1, "alternate-port": 1}, ""); err != nil {
@@ -155,7 +155,7 @@ func physicalListenerRoutingSpecs(gatewaySpec gatewayv1.GatewaySpec, routeSpec g
 		Name: "alternate-port", Protocol: gatewayv1.HTTPProtocolType, Port: 8080, Hostname: &alternate,
 	})
 	route.Hostnames = append(route.Hostnames, alternate)
-	route.ParentRefs = append(route.ParentRefs, gatewayv1.ParentReference{Name: gatewayName, SectionName: ptr.To(gatewayv1.SectionName("alternate-port"))})
+	route.ParentRefs = append(route.ParentRefs, listenerParentRef("alternate-port"))
 	return gateway, route
 }
 
@@ -179,6 +179,7 @@ type mappingResponseKind string
 
 const (
 	mappingEcho     mappingResponseKind = "echo"
+	mappingHealth   mappingResponseKind = "backend health"
 	mappingRoot     mappingResponseKind = "backend root"
 	mappingRejected mappingResponseKind = "unmatched frontend"
 )
@@ -187,6 +188,7 @@ type httpMappingProbe struct {
 	port     gatewayv1.PortNumber
 	hostname string
 	path     string
+	header   string
 	response mappingResponseKind
 }
 
@@ -206,7 +208,7 @@ func (s *openStackSuite) waitHTTPMappingTraffic(ctx context.Context, probes []ht
 		for _, probe := range probes {
 			if probe.response == mappingRejected {
 				if _, found := unmatched[probe.port]; !found {
-					baseline, err := s.requestHTTPMapping(ctx, address, httpMappingProbe{port: probe.port, hostname: "unmatched." + s.hostname + ".invalid", path: "/echo"})
+					baseline, err := s.requestHTTPMapping(ctx, address, s.unmatchedMappingProbe(probe.port))
 					if err != nil {
 						lastErr = fmt.Errorf("probe unmatched listener port %d: %w", probe.port, err)
 						return false, nil
@@ -214,13 +216,8 @@ func (s *openStackSuite) waitHTTPMappingTraffic(ctx context.Context, probes []ht
 					unmatched[probe.port] = baseline
 				}
 			}
-			response, err := s.requestHTTPMapping(ctx, address, probe)
-			if err != nil {
-				lastErr = fmt.Errorf("probe port %d path %s: %w", probe.port, probe.path, err)
-				return false, nil
-			}
-			if !mappingResponseMatches(response, probe.response, s.mappingEchoBody(), unmatched[probe.port]) {
-				lastErr = fmt.Errorf("port %d path %s returned HTTP %d, expected %s", probe.port, probe.path, response.status, probe.response)
+			if err := s.checkHTTPMapping(ctx, address, probe, unmatched[probe.port]); err != nil {
+				lastErr = err
 				return false, nil
 			}
 		}
@@ -236,18 +233,24 @@ func (s *openStackSuite) mappingEchoBody() string {
 	return "gateway-api-openstack-e2e-" + s.config.RunID
 }
 
-func (s *openStackSuite) requestHTTPMapping(ctx context.Context, address string, probe httpMappingProbe) (mappingHTTPResponse, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://"+net.JoinHostPort(address, strconv.Itoa(int(probe.port)))+probe.path+"?msg="+url.QueryEscape(s.mappingEchoBody()), nil)
+func (s *openStackSuite) unmatchedMappingProbe(port gatewayv1.PortNumber) httpMappingProbe {
+	return httpMappingProbe{port: port, hostname: "unmatched." + s.hostname + ".invalid", path: "/echo", header: s.routingHeaderValue(), response: mappingRejected}
+}
+
+func (s *openStackSuite) checkHTTPMapping(ctx context.Context, address string, probe httpMappingProbe, unmatched mappingHTTPResponse) error {
+	response, err := s.requestHTTPMapping(ctx, address, probe)
 	if err != nil {
-		return mappingHTTPResponse{}, err
+		return fmt.Errorf("probe port %d path %s: %w", probe.port, probe.path, err)
 	}
-	request.Host = probe.hostname
-	request.Close = true
-	request.Header.Set("X-E2E-Route", s.config.RunID)
-	httpClient := *s.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := httpClient.Do(request)
+	if !mappingResponseMatches(response, probe.response, s.mappingEchoBody(), unmatched) {
+		return fmt.Errorf("port %d path %s returned HTTP %d, expected %s", probe.port, probe.path, response.status, probe.response)
+	}
+	return nil
+}
+
+func (s *openStackSuite) requestHTTPMapping(ctx context.Context, address string, probe httpMappingProbe) (mappingHTTPResponse, error) {
+	probe.path += "?msg=" + url.QueryEscape(s.mappingEchoBody())
+	response, err := s.requestVIP(ctx, address, probe)
 	if err != nil {
 		return mappingHTTPResponse{}, err
 	}
@@ -262,17 +265,44 @@ func (s *openStackSuite) requestHTTPMapping(ctx context.Context, address string,
 	return mappingHTTPResponse{status: response.StatusCode, body: string(body)}, nil
 }
 
+func (s *openStackSuite) requestVIP(ctx context.Context, address string, probe httpMappingProbe) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"http://"+net.JoinHostPort(address, strconv.Itoa(int(probe.port)))+probe.path, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Host = probe.hostname
+	// A new connection samples the current data path during member changes.
+	request.Close = true
+	if probe.header != "" {
+		request.Header.Set("X-E2E-Route", probe.header)
+	}
+	httpClient := *s.httpClient
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return httpClient.Do(request)
+}
+
 func mappingResponseMatches(response mappingHTTPResponse, kind mappingResponseKind, echo string, unmatched mappingHTTPResponse) bool {
 	switch kind {
 	case mappingEcho:
 		return response.status == http.StatusOK && response.body == echo
+	case mappingHealth:
+		return response.status == http.StatusOK && response.body == ""
 	case mappingRoot:
 		return response.status == http.StatusOK && strings.HasPrefix(response.body, "NOW: ")
 	case mappingRejected:
 		// Compare with the same listener's unmatched response. A backend error
 		// or a redirect does not establish that the frontend rejected a match.
-		return (unmatched.status == http.StatusForbidden || unmatched.status == http.StatusNotFound || unmatched.status == http.StatusServiceUnavailable) &&
-			unmatched.body != "" && response == unmatched && response.body != echo && !strings.HasPrefix(response.body, "NOW: ")
+		return response == unmatched && unmatched.isListenerFallback(echo)
+	default:
+		return false
+	}
+}
+
+func (response mappingHTTPResponse) isListenerFallback(echo string) bool {
+	switch response.status {
+	case http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable:
+		return response.body != "" && !strings.Contains(response.body, echo) && !strings.HasPrefix(response.body, "NOW: ")
 	default:
 		return false
 	}

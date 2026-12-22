@@ -47,6 +47,8 @@ func TestHTTPMappingResponsesDistinguishFrontendAndBackend(t *testing.T) {
 	}{
 		{"echo marker", mappingHTTPResponse{http.StatusOK, echo}, mappingEcho, true},
 		{"wrong echo", mappingHTTPResponse{http.StatusOK, "other-run"}, mappingEcho, false},
+		{"netexec health", mappingHTTPResponse{http.StatusOK, ""}, mappingHealth, true},
+		{"wrong health response", mappingHTTPResponse{http.StatusOK, "other backend"}, mappingHealth, false},
 		{"backend nested path", mappingHTTPResponse{http.StatusOK, "NOW: 2026-12-04"}, mappingRoot, true},
 		{"unknown backend path", mappingHTTPResponse{http.StatusNotFound, "404 page not found"}, mappingRoot, false},
 		{"frontend rejection", unmatched, mappingRejected, true},
@@ -62,7 +64,10 @@ func TestHTTPMappingResponsesDistinguishFrontendAndBackend(t *testing.T) {
 			}
 		})
 	}
-	for _, unsafe := range []mappingHTTPResponse{{http.StatusOK, echo}, {http.StatusNotFound, ""}, {http.StatusNotFound, echo}, {http.StatusNotFound, "NOW: timestamp"}} {
+	for _, unsafe := range []mappingHTTPResponse{
+		{http.StatusOK, echo}, {http.StatusFound, "redirect"}, {http.StatusInternalServerError, "error"},
+		{http.StatusNotFound, ""}, {http.StatusNotFound, echo}, {http.StatusNotFound, "backend: " + echo}, {http.StatusNotFound, "NOW: timestamp"},
+	} {
 		if mappingResponseMatches(unsafe, mappingRejected, echo, unsafe) {
 			t.Fatal("accepted a backend or empty response as the unmatched frontend baseline")
 		}
@@ -101,7 +106,7 @@ func TestHTTPMappingProbePreservesPortHostAndDoesNotFollowRedirects(t *testing.T
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
 		if request.URL.Host != "192.0.2.10:8081" || request.Host != "one.wildcard.example.test" || request.URL.Path != "/echo/child" ||
-			request.URL.Query().Get("msg") != "gateway-api-openstack-e2e-run-1234" || request.Header.Get("X-E2E-Route") != "run-1234" || !request.Close {
+			request.URL.Query().Get("msg") != "gateway-api-openstack-e2e-run-1234" || request.Header.Get("X-E2E-Route") != "run run-1234\tactive" || !request.Close {
 			t.Errorf("HTTP mapping probe changed the requested destination or backend marker")
 		}
 		writer.Header().Set("Location", "http://must-not-follow.example.test/")
@@ -109,7 +114,9 @@ func TestHTTPMappingProbePreservesPortHostAndDoesNotFollowRedirects(t *testing.T
 		_, _ = fmt.Fprint(writer, "redirect")
 	})
 	suite := &openStackSuite{config: e2eConfig{RunID: "run-1234"}, httpClient: &http.Client{Transport: networkTestTransport{handler}}}
-	response, err := suite.requestHTTPMapping(context.Background(), "192.0.2.10", httpMappingProbe{port: 8081, hostname: "one.wildcard.example.test", path: "/echo/child"})
+	response, err := suite.requestHTTPMapping(context.Background(), "192.0.2.10", httpMappingProbe{
+		port: 8081, hostname: "one.wildcard.example.test", path: "/echo/child", header: suite.routingHeaderValue(),
+	})
 	if err != nil || response.status != http.StatusFound || requests != 1 {
 		t.Fatalf("HTTP mapping probe = %#v, %v, requests = %d", response, err, requests)
 	}
@@ -124,7 +131,8 @@ func TestHTTPMappingProbePreservesPortHostAndDoesNotFollowRedirects(t *testing.T
 	}
 }
 
-func TestHTTPMappingTimeoutIncludesLastProbeFailure(t *testing.T) {
+func newHTTPMappingSuite(t *testing.T, handler http.HandlerFunc) *openStackSuite {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := gatewayv1.Install(scheme); err != nil {
 		t.Fatal(err)
@@ -132,19 +140,116 @@ func TestHTTPMappingTimeoutIncludesLastProbeFailure(t *testing.T) {
 	gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "e2e", Name: gatewayName}, Status: gatewayv1.GatewayStatus{
 		Addresses: []gatewayv1.GatewayStatusAddress{{Type: ptr.To(gatewayv1.IPAddressType), Value: "192.0.2.10"}},
 	}}
+	return &openStackSuite{
+		config:     e2eConfig{Namespace: "e2e", RunID: "run-1234", PollInterval: time.Millisecond},
+		client:     fake.NewClientBuilder().WithScheme(scheme).WithObjects(gateway).Build(),
+		hostname:   "route.example.test",
+		httpClient: &http.Client{Transport: networkTestTransport{handler}},
+	}
+}
+
+func TestHTTPMappingTimeoutIncludesLastProbeFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	suite := &openStackSuite{
-		config: e2eConfig{Namespace: "e2e", RunID: "run-1234", PollInterval: time.Millisecond},
-		client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(gateway).Build(),
-		httpClient: &http.Client{Transport: networkTestTransport{http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			writer.WriteHeader(http.StatusServiceUnavailable)
-			cancel()
-		})}},
-	}
+	suite := newHTTPMappingSuite(t, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		cancel()
+	})
 	err := suite.waitHTTPMappingTraffic(ctx, []httpMappingProbe{{port: 8081, hostname: "route.example.test", path: "/echo", response: mappingEcho}})
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "port 8081 path /echo returned HTTP 503, expected echo") {
 		t.Fatalf("lost HTTP mapping failure diagnostic: %v", err)
+	}
+}
+
+func TestRoutingRejectionUsesHealthyListenerBaseline(t *testing.T) {
+	const frontendBody = "no matching frontend"
+	fallback := mappingHTTPResponse{http.StatusServiceUnavailable, frontendBody}
+	for _, tc := range []struct {
+		name      string
+		unmatched mappingHTTPResponse
+		candidate mappingHTTPResponse
+		wantOK    bool
+	}{
+		{"same fallback after revocation", fallback, fallback, true},
+		{"backend still forwards", fallback, mappingHTTPResponse{http.StatusOK, "gateway-api-openstack-e2e-run-1234"}, false},
+		{"backend HTTP 404", fallback, mappingHTTPResponse{http.StatusNotFound, "404 page not found"}, false},
+		{"backend HTTP 500", fallback, mappingHTTPResponse{http.StatusInternalServerError, frontendBody}, false},
+		{"backend HTTP 503", fallback, mappingHTTPResponse{http.StatusServiceUnavailable, "backend unavailable"}, false},
+		{"redirect", fallback, mappingHTTPResponse{http.StatusFound, "redirect"}, false},
+		{"new error on both hosts", mappingHTTPResponse{http.StatusServiceUnavailable, "outage"}, mappingHTTPResponse{http.StatusServiceUnavailable, "outage"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forwarding := true
+			suite := newHTTPMappingSuite(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Host != "192.0.2.10:80" || req.URL.Path != "/echo" {
+					t.Fatalf("unexpected request to %s", req.URL)
+				}
+				if req.Header.Get("X-E2E-Route") != "run run-1234\tactive" {
+					t.Fatal("request to the listener lost its exact header")
+				}
+				response := tc.candidate
+				switch req.Host {
+				case "route.example.test":
+					if forwarding {
+						_, _ = fmt.Fprint(w, req.URL.Query().Get("msg"))
+						return
+					}
+				case "unmatched.route.example.test.invalid":
+					response = tc.unmatched
+					if forwarding {
+						response = fallback
+					}
+				default:
+					t.Fatalf("unexpected Host %q", req.Host)
+				}
+				w.WriteHeader(response.status)
+				_, _ = fmt.Fprint(w, response.body)
+			})
+			baseline, err := suite.routingFallback(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			forwarding = false
+			err = suite.verifyRoutingRejected(t.Context(), baseline, suite.routingHeaderValue())
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("verifyRoutingRejected() = %v, want success %v", err, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestRoutingFallbackRequiresMatchingBackendEcho(t *testing.T) {
+	suite := newHTTPMappingSuite(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "some other backend")
+	})
+	if _, err := suite.routingFallback(t.Context()); err == nil {
+		t.Fatal("established a listener baseline without the run's backend echo")
+	}
+}
+
+func TestRoutingPredicatesSendBothHeaderMismatches(t *testing.T) {
+	headers := map[string]int{}
+	health := 0
+	suite := newHTTPMappingSuite(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "route.example.test" {
+			if r.URL.Path == "/healthz" {
+				if r.Header.Values("X-E2E-Route") != nil {
+					t.Fatal("alternate path carried the exact-match header")
+				}
+				health++
+				return
+			}
+			headers[r.Header.Get("X-E2E-Route")]++
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, "no matching frontend")
+	})
+	baseline := listenerFallback{"192.0.2.10", mappingHTTPResponse{http.StatusForbidden, "no matching frontend"}}
+	if err := suite.verifyRoutingPredicates(t.Context(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	if health != 1 || len(headers) != 2 || headers["run\trun-1234\tactive"] != 1 || headers["run run-1234 active"] != 1 {
+		t.Fatalf("received %d health checks and /echo headers %v", health, headers)
 	}
 }
 
@@ -251,6 +356,7 @@ func TestRoutingListenerReadinessRequiresCurrentGeneration(t *testing.T) {
 		func(gateway *gatewayv1.Gateway) { gateway.Status.Listeners[1].Conditions[2].ObservedGeneration-- },
 		func(gateway *gatewayv1.Gateway) { gateway.Status.Listeners[1].AttachedRoutes = 0 },
 		func(gateway *gatewayv1.Gateway) { gateway.Status.Listeners = gateway.Status.Listeners[:1] },
+		func(gateway *gatewayv1.Gateway) { gateway.Status.Listeners[1] = gateway.Status.Listeners[0] },
 	} {
 		stale := gateway.DeepCopy()
 		alter(stale)
@@ -263,5 +369,9 @@ func TestRoutingListenerReadinessRequiresCurrentGeneration(t *testing.T) {
 	}})
 	if !routingListenersReady(gateway, attached, "unsupported") {
 		t.Fatal("rejected sibling prevented valid listener readiness")
+	}
+	gateway.Status.Listeners[1] = gateway.Status.Listeners[2]
+	if routingListenersReady(gateway, attached, "unsupported") {
+		t.Fatal("a duplicate rejected listener hid a missing attached listener")
 	}
 }

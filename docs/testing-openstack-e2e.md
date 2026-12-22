@@ -28,8 +28,7 @@ Prepare all of the following:
 - An OpenStack project with Amphora and enough quota for the Gateway graph and an optional Floating IP.
 - A controller image built from the revision under test and an `agnhost` backend image, both available to the cluster and pinned by digest.
 - An approved VIP subnet, member subnet, and explicit choice about using an external network.
-- A path from Amphora to the selected worker NodePorts, or to backend Pod addresses with working return routing in Endpoint mode.
-- A path from the runner to the Kubernetes API, the OpenStack API endpoints used by the controller and audit credentials, and the resulting VIP or Floating IP.
+- Connectivity on each [runner, controller, and Amphora path](#choose-where-to-run-the-suite).
 - A redacted project-wide inventory recorded before the run.
 
 Install the configuration CRD using the intended test context:
@@ -60,9 +59,8 @@ Check these paths separately:
 | Runner to Kubernetes and OpenStack APIs | Create test objects, observe reconciliation, and audit ownership. |
 | Controller to Kubernetes and OpenStack APIs | Reconcile the test Gateway graph. |
 | Runner to Gateway VIP or Floating IP | Verify the HTTP response through Amphora. |
-| Amphora to worker NodePort or direct backend endpoint | Forward requests and perform health checks using the selected member mode. |
+| Amphora to worker NodePort or direct backend endpoint | Forward traffic and health checks, with a return route from the backend. |
 
-Kubernetes API access does not imply access to worker NodePorts or a private VIP.
 Run any NodePort diagnostic from the relevant network, then verify the complete path through the VIP.
 
 ## Validate changes incrementally
@@ -263,9 +261,11 @@ Validate each traffic policy separately when making a support claim.
 
 Set `scenarios.httpRouting: true` with both `kubernetes.expectedAPIServer` and `kubernetes.expectedClusterUID`.
 The scenario reuses one Gateway and first adds logical listeners on its existing port.
-It checks hostnames, match alternatives, and isolation of an unsupported listener through parent status and HTTP traffic.
-The exact header contains a space and a tab.
-Changing either character must stop the request from reaching the backend.
+For each expected parent, it checks the Gateway, listener section, port, and conditions for the current HTTPRoute generation.
+A request with the exact header, including its space and tab, must return the backend's echo.
+While that route still forwards, the test records the status and body for an unmatched hostname on the same VIP and port.
+It changes one whitespace character at a time and compares each response with both the recorded fallback and a fresh unmatched request.
+The fallback can be HTTP 403, 404, or 503.
 Removing one section ParentRef must preserve the other section's traffic.
 For a Route with parents on different Gateways, use the [operator procedure](#operator-driven-validation).
 
@@ -283,9 +283,11 @@ Allow up to three physical listeners during replacement, one pool, one health mo
 Referenced frontend security groups must already allow approved runner traffic on ports `80`, `8080`, and `8081`.
 With `OctaviaManaged` frontend security, Octavia owns the load balancer security groups and manages listener ingress.
 
-The scenario then replaces the Route in a run-owned namespace and exercises namespace selection and a Service ReferenceGrant through deny, allow, revoke, and allow again.
-Revoking access to the active Service must stop forwarding.
-The required HTTP 500 response remains unverified.
+The scenario moves the Route into a test namespace and changes the grant for its cross-namespace Service reference.
+Without the grant, the parent stays accepted and reports `ResolvedRefs=False` with reason `RefNotPermitted`.
+When the Namespace no longer matches the listener selector, the same parent reports `Accepted=False` with reason `NotAllowedByListeners` alongside `ResolvedRefs=True` for the authorized backend.
+After grant revocation or namespace detachment, the request must match the recorded listener fallback.
+The Core requirement for HTTP 500 after an invalid backend reference remains a separate [conformance gap](../ROADMAP.md#external-dependencies-and-controller-integration).
 Adding a second positive weight for the same Service port must preserve VIP traffic and all owned resource IDs.
 For a second backend with weight zero, it adds and revokes a grant and creates a selectorless ClusterIP Service.
 At each change, it checks the Route's reference status, sends a request through the VIP to the active backend, and verifies that the owned OpenStack resources keep their IDs.
@@ -294,8 +296,8 @@ It restores the original Route before later recovery checks and includes tempora
 
 ### Exercise fixed-hostname redirects
 
-Set `scenarios.httpRedirect: true`, both Kubernetes cluster identity fields, and `openstack.microversion: "2.9"` or a later supported version.
-Keep any higher version required by the class configuration.
+Set `scenarios.httpRedirect: true` and both Kubernetes cluster identity fields.
+Choose an `openstack.microversion` of at least 2.9 that meets the class requirements.
 The scenario changes the existing Route from forwarding to a 301 redirect, changes the target hostname and response to 302, and restores forwarding.
 It verifies `Location`, escaped path and query preservation, unchanged Gateway infrastructure, and the absence of pools, members, and health monitors during redirect operation.
 The client never follows the redirect or connects to the target hostname.
@@ -626,19 +628,10 @@ A scenario that was not attempted or did not reach its assertion remains `Not ru
 
 ## Summarize a run
 
-Ordinary development runs need a PR testing summary, not a committed report.
-Include these fields under the [publication policy](../CONTRIBUTING.md#test-evidence-and-publication):
-
-- Tested revision, including local changes.
-- Command and selected scenarios.
-- Relevant environment: Amphora, shared or dedicated project, Kubernetes and Gateway API versions, traffic policy, and VIP or Floating IP path.
-- Results and the behavior actually exercised.
-- Cleanup outcome from finalization, the scoped audit, and independent inventory comparison, with any attribution limits.
-- Unresolved failures and relevant coverage that did not run.
-- A public CI link, or a statement that details of the local run are retained privately.
-
-Include the date when comparing manual runs.
-Add service versions, CNI, proxy behavior, or topology only when they explain the result.
+Follow the [PR evidence policy](../CONTRIBUTING.md#test-evidence-and-publication).
+For an OpenStack run, include the selected scenarios, project mode, Kubernetes and Gateway API versions, traffic policy, and the runner's path to the VIP or Floating IP.
+Report finalization, the scoped audit, and the independent inventory comparison separately so the reader can tell which resources were checked.
+Include dates when comparing manual runs and describe the CNI or service versions when they explain a result.
 
 ## Failure and cleanup
 
