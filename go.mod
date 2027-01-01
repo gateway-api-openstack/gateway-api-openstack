@@ -1,6 +1,6 @@
 module github.com/gateway-api-openstack/gateway-api-openstack
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/go-logr/logr v1.4.4
@@ -16,7 +16,7 @@ require (
 	k8s.io/client-go v0.37.3
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	sigs.k8s.io/controller-runtime v0.25.2
-	sigs.k8s.io/gateway-api v1.6.1
+	sigs.k8s.io/gateway-api v1.7.1
 	sigs.k8s.io/yaml v1.6.0
 )
 
